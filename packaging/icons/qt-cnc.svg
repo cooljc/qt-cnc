@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- qt-cnc application icon: an end mill cutting a toolpath. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#34495e"/>
+      <stop offset="1" stop-color="#1c2833"/>
+    </linearGradient>
+    <linearGradient id="steel" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#8e9aa6"/>
+      <stop offset="0.45" stop-color="#eef2f5"/>
+      <stop offset="1" stop-color="#7b8794"/>
+    </linearGradient>
+    <clipPath id="flutes">
+      <path d="M150 60 h44 v74 l-22 22 l-22 -22 z"/>
+    </clipPath>
+  </defs>
+
+  <!-- Background -->
+  <rect x="8" y="8" width="240" height="240" rx="44" fill="url(#bg)"/>
+
+  <!-- Work grid -->
+  <g stroke="#ffffff" stroke-opacity="0.08" stroke-width="2">
+    <path d="M48 8 v240 M88 8 v240 M128 8 v240 M168 8 v240 M208 8 v240"/>
+    <path d="M8 48 h240 M8 88 h240 M8 128 h240 M8 168 h240 M8 208 h240"/>
+  </g>
+
+  <!-- Rapid move (dashed) -->
+  <path d="M40 92 L40 208" fill="none" stroke="#f39c12" stroke-width="7"
+        stroke-linecap="round" stroke-dasharray="4 14"/>
+
+  <!-- Cut toolpath -->
+  <path d="M40 208 H136 V176 H68 V140 H136 Q172 140 172 156"
+        fill="none" stroke="#2ecc71" stroke-width="14"
+        stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- End mill: shank, flutes, tip -->
+  <rect x="152" y="16" width="40" height="48" rx="4" fill="url(#steel)"/>
+  <path d="M150 60 h44 v74 l-22 22 l-22 -22 z" fill="url(#steel)"/>
+  <g clip-path="url(#flutes)" fill="#4a5662" fill-opacity="0.75">
+    <path d="M140 72 l64 -18 v12 l-64 18 z"/>
+    <path d="M140 100 l64 -18 v12 l-64 18 z"/>
+    <path d="M140 128 l64 -18 v12 l-64 18 z"/>
+  </g>
+  <!-- Spark where the tool meets the work -->
+  <circle cx="172" cy="158" r="8" fill="#ff5c8a"/>
+</svg>

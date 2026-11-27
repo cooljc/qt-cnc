@@ -1,0 +1,12 @@
+<!DOCTYPE RCC>
+<RCC version="1.0">
+    <qresource prefix="/icons">
+        <file alias="qt-cnc-16.png">../packaging/icons/qt-cnc-16.png</file>
+        <file alias="qt-cnc-24.png">../packaging/icons/qt-cnc-24.png</file>
+        <file alias="qt-cnc-32.png">../packaging/icons/qt-cnc-32.png</file>
+        <file alias="qt-cnc-48.png">../packaging/icons/qt-cnc-48.png</file>
+        <file alias="qt-cnc-64.png">../packaging/icons/qt-cnc-64.png</file>
+        <file alias="qt-cnc-128.png">../packaging/icons/qt-cnc-128.png</file>
+        <file alias="qt-cnc-256.png">../packaging/icons/qt-cnc-256.png</file>
+    </qresource>
+</RCC>

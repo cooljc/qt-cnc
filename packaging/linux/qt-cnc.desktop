@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=qt-cnc
+GenericName=CNC Controller
+Comment=Send G-code to Grbl and grblHAL CNC machines
+Exec=qt-cnc %f
+Icon=qt-cnc
+Terminal=false
+Categories=Utility;Engineering;
+Keywords=CNC;Grbl;grblHAL;G-code;gcode;router;laser;milling;
+MimeType=text/x.gcode;
+StartupWMClass=qt-cnc

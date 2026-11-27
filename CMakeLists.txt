@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(qt-cnc VERSION 0.1.0 LANGUAGES CXX)
+project(qt-cnc VERSION 0.1.0
+    DESCRIPTION "Native Qt controller for Grbl and grblHAL CNC machines"
+    LANGUAGES CXX)
+
+include(GNUInstallDirs)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -47,6 +51,7 @@ if(QTCNC_BUILD_APP)
         src/jogwidget.cpp src/jogwidget.h
         src/overridewidget.cpp src/overridewidget.h
         src/consolewidget.cpp src/consolewidget.h
+        src/resources.qrc
     )
     target_link_libraries(qt-cnc PRIVATE cnccore
         Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets Qt6::Concurrent)
@@ -56,7 +61,21 @@ if(QTCNC_BUILD_APP)
     )
     target_compile_definitions(qt-cnc PRIVATE QT_CNC_VERSION="${PROJECT_VERSION}")
     qtcnc_warnings(qt-cnc)
-    install(TARGETS qt-cnc BUNDLE DESTINATION . RUNTIME DESTINATION bin)
+    install(TARGETS qt-cnc BUNDLE DESTINATION . RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+    if(UNIX AND NOT APPLE)
+        install(FILES packaging/linux/qt-cnc.desktop
+                DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+        install(FILES packaging/icons/qt-cnc.svg
+                DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+        foreach(size 16 24 32 48 64 128 256 512)
+            install(FILES packaging/icons/qt-cnc-${size}.png
+                    DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/${size}x${size}/apps
+                    RENAME qt-cnc.png)
+        endforeach()
+        install(FILES README.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
+        install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DOCDIR} RENAME copyright)
+    endif()
 endif()
 
 if(QTCNC_BUILD_TESTS)
@@ -72,3 +91,23 @@ if(QTCNC_BUILD_TESTS)
     target_link_libraries(tst_simulator PRIVATE cnccore Qt6::Test)
     add_test(NAME simulator COMMAND tst_simulator)
 endif()
+
+# Packaging: `cpack -G DEB` in the build directory (see tools/build-deb.sh).
+set(CPACK_PACKAGE_NAME qt-cnc)
+set(CPACK_PACKAGE_VENDOR "qt-cnc")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "${PROJECT_DESCRIPTION}")
+set(CPACK_PACKAGE_CONTACT "Jon Cross <joncross.cooljc@gmail.com>")
+set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
+set(CPACK_STRIP_FILES ON)
+set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
+set(CPACK_DEBIAN_PACKAGE_SECTION electronics)
+set(CPACK_PACKAGE_DESCRIPTION "A desktop G-code sender ported from OpenBuilds CONTROL: \
+serial and network connections, job streaming with pause/resume/stop, 3D toolpath \
+preview, position readout, jogging, overrides and a console.")
+set(CPACK_INSTALL_DEFAULT_DIRECTORY_PERMISSIONS
+    OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+# Library dependencies are worked out from the binary by dpkg-shlibdeps; the
+# Qt platform plugins are loaded at run time, so name them explicitly.
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "qt6-qpa-plugins, qt6-wayland")
+include(CPack)

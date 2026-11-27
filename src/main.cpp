@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QCommandLineParser>
+#include <QIcon>
 #include <QSurfaceFormat>
 #include <QTimer>
 
@@ -16,6 +17,12 @@ int main(int argc, char *argv[])
     QApplication::setOrganizationName(QStringLiteral("qt-cnc"));
     QApplication::setApplicationName(QStringLiteral("qt-cnc"));
     QApplication::setApplicationVersion(QStringLiteral(QT_CNC_VERSION));
+    // Lets Wayland compositors match windows to qt-cnc.desktop (and its icon).
+    QGuiApplication::setDesktopFileName(QStringLiteral("qt-cnc"));
+    QIcon icon;
+    for (int size : {16, 24, 32, 48, 64, 128, 256})
+        icon.addFile(QStringLiteral(":/icons/qt-cnc-%1.png").arg(size), QSize(size, size));
+    QApplication::setWindowIcon(icon);
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("Native Qt controller for Grbl / grblHAL CNC machines"));

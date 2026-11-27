@@ -50,6 +50,21 @@ On Linux, serial ports need membership of the `dialout` group.
 
 Command line: `qt-cnc [--connect] [file]`. `--connect` connects with the last-used settings.
 
+### Debian/Ubuntu package
+
+```sh
+tools/build-deb.sh                          # Release build + cpack, output in build-deb/
+sudo apt install ./build-deb/qt-cnc_*.deb
+```
+
+The package installs the binary, a `qt-cnc.desktop` launcher (also offered for
+`*.gcode` files) and the icon in the hicolor theme. Its Qt dependencies are taken from
+the system it is built on, so build it on the Debian/Ubuntu release you will install it
+on. `cmake --install build --prefix ~/.local` installs the same files without a package.
+
+The icon source is `packaging/icons/qt-cnc.svg`; after editing it, run
+`tools/gen_icons.sh` (needs Inkscape) to re-render the PNGs.
+
 ## Testing
 
 ```sh
@@ -82,6 +97,7 @@ To try the app without a machine, run `tools/sim.sh 2323`, then in qt-cnc choose
 | `src/toolpathview.*` | OpenGL toolpath view |
 | `src/mainwindow.*`, `src/*widget.*` | UI |
 | `tests/` | Qt Test unit and simulator integration tests |
+| `packaging/` | Icon and Linux `.desktop` file |
 
 ## Licence
 
