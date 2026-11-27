@@ -263,7 +263,7 @@ ShortcutsDialog::ShortcutsDialog(Shortcuts *shortcuts, QWidget *parent)
         m_table->setItem(row, 0, new QTableWidgetItem(d.group));
         m_table->setItem(row, 1, new QTableWidgetItem(d.label));
         auto *keyEdit = new QKeySequenceEdit(m_table);
-        keyEdit->setMaximumSequenceLength(1);
+        limitToOneKey(keyEdit);
         keyEdit->setClearButtonEnabled(true);
         connect(keyEdit, &QKeySequenceEdit::editingFinished, this, [this, row] { edit(row); });
         connect(keyEdit, &QKeySequenceEdit::keySequenceChanged, this, [this, row](const QKeySequence &k) {

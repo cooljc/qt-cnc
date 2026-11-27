@@ -93,6 +93,20 @@ The package installs the binary, a `qt-cnc.desktop` launcher (also offered for
 the system it is built on, so build it on the Debian/Ubuntu release you will install it
 on. `cmake --install build --prefix ~/.local` installs the same files without a package.
 
+### Raspberry Pi OS package (cross-compiled)
+
+```sh
+tools/build-rpi.sh                  # 64-bit Pi OS (trixie): build-rpi-trixie-arm64/
+tools/build-rpi.sh arm64 bookworm   # previous Pi OS release
+tools/build-rpi.sh armhf            # 32-bit Pi OS, ARMv7 (Pi 2 and later)
+```
+
+Needs Docker. The script builds an image (`packaging/rpi/Dockerfile`) holding Debian's
+cross compiler and the target's Qt packages, which are the ones Raspberry Pi OS uses,
+then cross-compiles with `packaging/rpi/toolchain.cmake` and runs cpack. Copy the
+`.deb` to the Pi and install it with `sudo apt install ./qt-cnc_*.deb`, which pulls in
+the Qt libraries. Pi 1 and Zero (ARMv6) are not supported.
+
 The icon source is `packaging/icons/qt-cnc.svg`; after editing it, run
 `tools/gen_icons.sh` (needs Inkscape) to re-render the PNGs.
 

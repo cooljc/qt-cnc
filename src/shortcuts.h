@@ -3,11 +3,25 @@
 #include <QDialog>
 #include <QHash>
 #include <QKeySequence>
+#include <QKeySequenceEdit>
 #include <QObject>
 #include <QPointer>
 #include <QSet>
 
 #include <functional>
+
+// Restricts a QKeySequenceEdit to a single key combination.
+inline void limitToOneKey(QKeySequenceEdit *edit)
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+    edit->setMaximumSequenceLength(1);
+#else
+    QObject::connect(edit, &QKeySequenceEdit::keySequenceChanged, edit, [edit](const QKeySequence &k) {
+        if (k.count() > 1)
+            edit->setKeySequence(QKeySequence(k[0]));
+    });
+#endif
+}
 
 class JogWidget;
 class QAction;

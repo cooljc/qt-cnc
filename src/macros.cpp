@@ -459,7 +459,7 @@ MacroDialog::MacroDialog(const Macro &macro, Shortcuts *shortcuts, const QVector
     }
     m_colour->setCurrentIndex(std::max(0, m_colour->findData(macro.colour)));
     m_key = new QKeySequenceEdit(macro.shortcut, this);
-    m_key->setMaximumSequenceLength(1);
+    limitToOneKey(m_key);
     m_key->setClearButtonEnabled(true);
 
     m_code = new QPlainTextEdit(this);
