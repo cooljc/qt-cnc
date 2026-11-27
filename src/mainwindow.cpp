@@ -1,0 +1,688 @@
+#include "mainwindow.h"
+
+#include "consolewidget.h"
+#include "drowidget.h"
+#include "grblstrings.h"
+#include "jogwidget.h"
+#include "overridewidget.h"
+#include "toolpathview.h"
+
+#include <QAction>
+#include <QApplication>
+#include <QCloseEvent>
+#include <QComboBox>
+#include <QDockWidget>
+#include <QDragEnterEvent>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFrame>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMenuBar>
+#include <QMessageBox>
+#include <QMimeData>
+#include <QProgressBar>
+#include <QPushButton>
+#include <QSerialPortInfo>
+#include <QSettings>
+#include <QStackedWidget>
+#include <QStatusBar>
+#include <QStyle>
+#include <QTime>
+#include <QTimer>
+#include <QToolBar>
+#include <QToolButton>
+#include <QVBoxLayout>
+#include <QtConcurrent>
+
+namespace {
+
+QString formatDuration(qint64 ms)
+{
+    return QTime::fromMSecsSinceStartOfDay(int(ms % (24 * 3600 * 1000))).toString(QStringLiteral("HH:mm:ss"));
+}
+
+} // namespace
+
+MainWindow::MainWindow(QWidget *parent)
+    : QMainWindow(parent)
+    , m_ctl(new GrblController(this))
+{
+    setWindowTitle(tr("qt-cnc"));
+    setAcceptDrops(true);
+    buildUi();
+
+    connect(m_ctl, &GrblController::message, m_console, &ConsoleWidget::appendMessage);
+    connect(m_ctl, &GrblController::connectionChanged, this, [this] { updateActions(); });
+    connect(m_ctl, &GrblController::firmwareDetected, this, [this] { updateActions(); });
+    connect(m_ctl, &GrblController::jobStateChanged, this, [this] {
+        updateActions();
+        updateJobStatus();
+    });
+    connect(m_ctl, &GrblController::statusChanged, this, [this](const MachineStatus &s) {
+        m_view->setToolPosition(QVector3D(float(s.wpos[0]), float(s.wpos[1]), float(s.wpos[2])));
+        updateAlarmBanner();
+        updateActions();
+    });
+    connect(m_ctl, &GrblController::modalStateChanged, this, [this](const QString &m) {
+        m_modalLabel->setText(m);
+    });
+    connect(m_ctl, &GrblController::jobProgress, this, [this](int acked, int total, int srcLine) {
+        m_progress->setMaximum(std::max(1, total));
+        m_progress->setValue(acked);
+        m_view->setAckedLine(srcLine);
+    });
+    connect(m_ctl, &GrblController::jobFinished, this, &MainWindow::onJobFinished);
+    connect(m_ctl, &GrblController::commandError, this, &MainWindow::onCommandError);
+    connect(m_ctl, &GrblController::alarm, this, [this](int code) {
+        m_lastAlarmCode = code;
+        updateAlarmBanner();
+    });
+    connect(&m_loader, &QFutureWatcher<LoadedFile>::finished, this, &MainWindow::onFileParsed);
+
+    QSettings settings;
+    restoreGeometry(settings.value(QStringLiteral("window/geometry")).toByteArray());
+    restoreState(settings.value(QStringLiteral("window/state")).toByteArray());
+
+    updateActions();
+    updateAlarmBanner();
+}
+
+// ---------------------------------------------------------------------------
+// UI construction
+// ---------------------------------------------------------------------------
+
+void MainWindow::buildUi()
+{
+    QStyle *st = style();
+
+    // Actions
+    m_openAct = new QAction(st->standardIcon(QStyle::SP_DialogOpenButton), tr("&Open G-code..."), this);
+    m_openAct->setShortcut(QKeySequence::Open);
+    connect(m_openAct, &QAction::triggered, this, [this] {
+        QSettings s;
+        const QString dir = s.value(QStringLiteral("file/lastDir")).toString();
+        const QString path = QFileDialog::getOpenFileName(this, tr("Open G-code"), dir,
+            tr("G-code (*.gcode *.nc *.ngc *.tap *.gc *.g *.cnc *.txt);;All files (*)"));
+        if (!path.isEmpty())
+            openFile(path);
+    });
+
+    m_reloadAct = new QAction(st->standardIcon(QStyle::SP_BrowserReload), tr("&Reload file"), this);
+    m_reloadAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_R));
+    connect(m_reloadAct, &QAction::triggered, this, [this] {
+        if (!m_file.path.isEmpty())
+            openFile(m_file.path);
+    });
+
+    m_runAct = new QAction(st->standardIcon(QStyle::SP_MediaPlay), tr("Run job"), this);
+    m_runAct->setShortcut(QKeySequence(Qt::Key_F5));
+    connect(m_runAct, &QAction::triggered, this, &MainWindow::runJob);
+
+    m_pauseAct = new QAction(st->standardIcon(QStyle::SP_MediaPause), tr("Pause"), this);
+    m_pauseAct->setShortcut(QKeySequence(Qt::Key_F6));
+    connect(m_pauseAct, &QAction::triggered, this, [this] {
+        if (m_ctl->jobState() == GrblController::JobState::Running)
+            m_ctl->pauseJob();
+        else if (m_ctl->jobState() == GrblController::JobState::Paused)
+            m_ctl->resumeJob();
+        else
+            m_ctl->feedHold();
+    });
+
+    m_stopAct = new QAction(st->standardIcon(QStyle::SP_MediaStop), tr("Stop"), this);
+    m_stopAct->setShortcut(QKeySequence(Qt::Key_Escape));
+    m_stopAct->setToolTip(tr("Stop the job: feed hold, then reset once the machine has stopped (Esc)"));
+    connect(m_stopAct, &QAction::triggered, this, [this] {
+        if (m_ctl->jobState() != GrblController::JobState::Idle)
+            m_ctl->stopJob();
+        else
+            m_ctl->jogCancel();
+    });
+
+    m_homeAct = new QAction(st->standardIcon(QStyle::SP_DirHomeIcon), tr("Home"), this);
+    m_homeAct->setToolTip(tr("Run the homing cycle ($H)"));
+    connect(m_homeAct, &QAction::triggered, m_ctl, &GrblController::home);
+
+    m_unlockAct = new QAction(st->standardIcon(QStyle::SP_DialogApplyButton), tr("Unlock"), this);
+    m_unlockAct->setToolTip(tr("Clear the alarm lock ($X)"));
+    connect(m_unlockAct, &QAction::triggered, m_ctl, &GrblController::unlock);
+
+    m_resetAct = new QAction(st->standardIcon(QStyle::SP_BrowserStop), tr("Reset"), this);
+    m_resetAct->setToolTip(tr("Soft reset the controller (Ctrl-X)"));
+    connect(m_resetAct, &QAction::triggered, m_ctl, &GrblController::softReset);
+
+    // Menus
+    QMenu *file = menuBar()->addMenu(tr("&File"));
+    file->addAction(m_openAct);
+    file->addAction(m_reloadAct);
+    file->addSeparator();
+    QAction *quit = file->addAction(tr("&Quit"), this, &QWidget::close);
+    quit->setShortcut(QKeySequence::Quit);
+
+    QMenu *machine = menuBar()->addMenu(tr("&Machine"));
+    machine->addAction(m_runAct);
+    machine->addAction(m_pauseAct);
+    machine->addAction(m_stopAct);
+    machine->addSeparator();
+    machine->addAction(m_homeAct);
+    machine->addAction(m_unlockAct);
+    machine->addAction(m_resetAct);
+
+    QMenu *viewMenu = menuBar()->addMenu(tr("&View"));
+
+    QMenu *help = menuBar()->addMenu(tr("&Help"));
+    help->addAction(tr("&About"), this, &MainWindow::showAbout);
+
+    // Toolbars
+    buildConnectionBar();
+
+    QToolBar *jobBar = addToolBar(tr("Job"));
+    jobBar->setObjectName(QStringLiteral("jobToolbar"));
+    jobBar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    jobBar->addAction(m_openAct);
+    jobBar->addAction(m_runAct);
+    jobBar->addAction(m_pauseAct);
+    jobBar->addAction(m_stopAct);
+
+    QToolBar *machineBar = addToolBar(tr("Machine"));
+    machineBar->setObjectName(QStringLiteral("machineToolbar"));
+    machineBar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    machineBar->addAction(m_homeAct);
+    machineBar->addAction(m_unlockAct);
+    machineBar->addAction(m_resetAct);
+
+    // Central: alarm banner + view preset buttons + 3D view
+    auto *central = new QWidget(this);
+    auto *cl = new QVBoxLayout(central);
+    cl->setContentsMargins(0, 0, 0, 0);
+    cl->setSpacing(0);
+
+    m_alarmBanner = new QFrame(central);
+    m_alarmBanner->setStyleSheet(QStringLiteral("QFrame { background:#dc2626; } QLabel { color:white; font-weight:bold; }"));
+    auto *al = new QHBoxLayout(m_alarmBanner);
+    al->setContentsMargins(10, 6, 10, 6);
+    m_alarmText = new QLabel(m_alarmBanner);
+    m_alarmText->setWordWrap(true);
+    al->addWidget(m_alarmText, 1);
+    for (QAction *a : {m_unlockAct, m_homeAct, m_resetAct}) {
+        auto *b = new QToolButton(m_alarmBanner);
+        b->setDefaultAction(a);
+        b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        al->addWidget(b);
+    }
+    cl->addWidget(m_alarmBanner);
+
+    m_view = new ToolpathView(central);
+
+    auto *viewBar = new QHBoxLayout;
+    viewBar->setContentsMargins(6, 4, 6, 4);
+    viewBar->addWidget(new QLabel(tr("View:"), central));
+    const std::pair<QString, ToolpathView::Preset> presets[] = {
+        {tr("Top"), ToolpathView::Preset::Top},
+        {tr("Front"), ToolpathView::Preset::Front},
+        {tr("3D"), ToolpathView::Preset::Iso},
+    };
+    for (const auto &[name, preset] : presets) {
+        auto *b = new QToolButton(central);
+        b->setText(name);
+        const auto p = preset;
+        connect(b, &QToolButton::clicked, m_view, [this, p] { m_view->viewPreset(p); });
+        viewBar->addWidget(b);
+    }
+    auto *fit = new QToolButton(central);
+    fit->setText(tr("Fit"));
+    fit->setToolTip(tr("Fit the toolpath in the view (or double-click the view)"));
+    connect(fit, &QToolButton::clicked, m_view, &ToolpathView::fitToView);
+    viewBar->addWidget(fit);
+    viewBar->addStretch();
+    auto *hint = new QLabel(tr("Left-drag: rotate   Right-drag: pan   Wheel: zoom"), central);
+    {
+        QPalette pal = hint->palette();
+        pal.setColor(QPalette::WindowText, pal.color(QPalette::PlaceholderText));
+        hint->setPalette(pal);
+    }
+    viewBar->addWidget(hint);
+    cl->addLayout(viewBar);
+    cl->addWidget(m_view, 1);
+    setCentralWidget(central);
+
+    // Docks
+    auto addDock = [&](QWidget *w, const QString &title, const QString &name, Qt::DockWidgetArea area) {
+        auto *d = new QDockWidget(title, this);
+        d->setObjectName(name);
+        d->setWidget(w);
+        d->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable | QDockWidget::DockWidgetClosable);
+        addDockWidget(area, d);
+        viewMenu->addAction(d->toggleViewAction());
+        return d;
+    };
+    m_dro = new DroWidget(m_ctl, this);
+    m_jog = new JogWidget(m_ctl, this);
+    m_overrides = new OverrideWidget(m_ctl, this);
+    m_console = new ConsoleWidget(this);
+    connect(m_console, &ConsoleWidget::commandEntered, m_ctl, &GrblController::sendCommand);
+
+    QDockWidget *droDock = addDock(m_dro, tr("Position"), QStringLiteral("droDock"), Qt::RightDockWidgetArea);
+    QDockWidget *jogDock = addDock(m_jog, tr("Jog"), QStringLiteral("jogDock"), Qt::RightDockWidgetArea);
+    QDockWidget *ovDock = addDock(m_overrides, tr("Overrides"), QStringLiteral("overrideDock"), Qt::RightDockWidgetArea);
+    QDockWidget *conDock = addDock(m_console, tr("Console"), QStringLiteral("consoleDock"), Qt::BottomDockWidgetArea);
+    splitDockWidget(droDock, jogDock, Qt::Vertical);
+    splitDockWidget(jogDock, ovDock, Qt::Vertical);
+    resizeDocks({droDock}, {380}, Qt::Horizontal);
+    resizeDocks({conDock}, {200}, Qt::Vertical);
+    setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
+
+    // Status bar
+    m_connLabel = new QLabel(tr("Disconnected"), this);
+    m_modalLabel = new QLabel(this);
+    m_modalLabel->setToolTip(tr("Parser state ($G)"));
+    m_jobLabel = new QLabel(this);
+    m_progress = new QProgressBar(this);
+    m_progress->setMaximumWidth(220);
+    m_progress->setTextVisible(true);
+    m_progress->setValue(0);
+    statusBar()->addWidget(m_connLabel);
+    statusBar()->addWidget(m_modalLabel, 1);
+    statusBar()->addPermanentWidget(m_jobLabel);
+    statusBar()->addPermanentWidget(m_progress);
+
+    m_jobTimer = new QTimer(this);
+    m_jobTimer->setInterval(500);
+    connect(m_jobTimer, &QTimer::timeout, this, &MainWindow::updateJobStatus);
+
+    resize(1400, 900);
+}
+
+void MainWindow::buildConnectionBar()
+{
+    QSettings s;
+    QToolBar *bar = addToolBar(tr("Connection"));
+    bar->setObjectName(QStringLiteral("connectionToolbar"));
+
+    m_connType = new QComboBox(bar);
+    m_connType->addItem(tr("USB / Serial"));
+    m_connType->addItem(tr("Network (Telnet)"));
+    m_connType->setToolTip(tr("Connection type"));
+
+    m_connStack = new QStackedWidget(bar);
+
+    auto *serial = new QWidget(m_connStack);
+    auto *sl = new QHBoxLayout(serial);
+    sl->setContentsMargins(0, 0, 0, 0);
+    m_portCombo = new QComboBox(serial);
+    m_portCombo->setEditable(true);
+    m_portCombo->setMinimumWidth(220);
+    m_portCombo->setToolTip(tr("Serial port"));
+    auto *refresh = new QToolButton(serial);
+    refresh->setIcon(style()->standardIcon(QStyle::SP_BrowserReload));
+    refresh->setToolTip(tr("Refresh port list"));
+    connect(refresh, &QToolButton::clicked, this, &MainWindow::refreshPorts);
+    m_baudCombo = new QComboBox(serial);
+    for (int b : {9600, 19200, 38400, 57600, 115200, 230400, 250000, 500000, 921600})
+        m_baudCombo->addItem(QString::number(b), b);
+    m_baudCombo->setCurrentText(s.value(QStringLiteral("conn/baud"), QStringLiteral("115200")).toString());
+    m_baudCombo->setToolTip(tr("Baud rate"));
+    sl->addWidget(m_portCombo);
+    sl->addWidget(refresh);
+    sl->addWidget(m_baudCombo);
+
+    auto *net = new QWidget(m_connStack);
+    auto *nl = new QHBoxLayout(net);
+    nl->setContentsMargins(0, 0, 0, 0);
+    m_hostEdit = new QLineEdit(net);
+    m_hostEdit->setPlaceholderText(tr("host:port (e.g. 192.168.1.50:23)"));
+    m_hostEdit->setText(s.value(QStringLiteral("conn/host"), QStringLiteral("192.168.1.50:23")).toString());
+    m_hostEdit->setMinimumWidth(220);
+    nl->addWidget(m_hostEdit);
+
+    m_connStack->addWidget(serial);
+    m_connStack->addWidget(net);
+    connect(m_connType, &QComboBox::currentIndexChanged, m_connStack, &QStackedWidget::setCurrentIndex);
+    m_connType->setCurrentIndex(s.value(QStringLiteral("conn/type"), 0).toInt());
+    m_connStack->setCurrentIndex(m_connType->currentIndex());
+
+    m_connectButton = new QPushButton(tr("Connect"), bar);
+    m_connectButton->setMinimumWidth(100);
+    connect(m_connectButton, &QPushButton::clicked, this, &MainWindow::toggleConnection);
+    connect(m_hostEdit, &QLineEdit::returnPressed, this, &MainWindow::toggleConnection);
+
+    bar->addWidget(m_connType);
+    bar->addWidget(m_connStack);
+    bar->addWidget(m_connectButton);
+
+    refreshPorts();
+}
+
+void MainWindow::refreshPorts()
+{
+    const QString current = m_portCombo->currentData().toString().isEmpty()
+        ? QSettings().value(QStringLiteral("conn/port")).toString()
+        : m_portCombo->currentData().toString();
+    m_portCombo->clear();
+    const auto ports = QSerialPortInfo::availablePorts();
+    for (const QSerialPortInfo &p : ports) {
+        QString label = p.portName();
+        const QString desc = !p.description().isEmpty() ? p.description() : p.manufacturer();
+        if (!desc.isEmpty())
+            label += QStringLiteral("  -  ") + desc;
+        m_portCombo->addItem(label, p.systemLocation());
+    }
+    const int idx = m_portCombo->findData(current);
+    if (idx >= 0)
+        m_portCombo->setCurrentIndex(idx);
+    else if (!current.isEmpty() && ports.isEmpty())
+        m_portCombo->setEditText(current);
+}
+
+// ---------------------------------------------------------------------------
+// Connection
+// ---------------------------------------------------------------------------
+
+void MainWindow::connectToController()
+{
+    if (m_ctl->connection() == GrblController::Connection::Disconnected)
+        toggleConnection();
+}
+
+void MainWindow::runWhenReady()
+{
+    auto *poll = new QTimer(this);
+    connect(poll, &QTimer::timeout, this, [this, poll] {
+        if (m_runAct->isEnabled() && m_ctl->bytesInFlight() == 0) {
+            poll->deleteLater();
+            runJob();
+        }
+    });
+    poll->start(200);
+}
+
+void MainWindow::toggleConnection()
+{
+    if (m_ctl->connection() != GrblController::Connection::Disconnected) {
+        if (m_ctl->jobState() != GrblController::JobState::Idle) {
+            if (QMessageBox::warning(this, tr("Disconnect"), tr("A job is running. Disconnecting will abandon it. Disconnect anyway?"),
+                                     QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+                return;
+        }
+        m_ctl->disconnectFromController();
+        return;
+    }
+
+    QSettings s;
+    s.setValue(QStringLiteral("conn/type"), m_connType->currentIndex());
+    if (m_connType->currentIndex() == 0) {
+        QString port = m_portCombo->currentData().toString();
+        if (port.isEmpty() || m_portCombo->currentText() != m_portCombo->itemText(m_portCombo->currentIndex()))
+            port = m_portCombo->currentText().section(QLatin1Char(' '), 0, 0);
+        if (port.isEmpty()) {
+            QMessageBox::information(this, tr("Connect"), tr("No serial port selected. Plug in the controller and press refresh."));
+            return;
+        }
+        const int baud = m_baudCombo->currentText().toInt();
+        s.setValue(QStringLiteral("conn/port"), port);
+        s.setValue(QStringLiteral("conn/baud"), baud);
+        m_ctl->connectSerial(port, baud);
+    } else {
+        const QString text = m_hostEdit->text().trimmed();
+        QString host = text;
+        quint16 port = 23;
+        const int colon = text.lastIndexOf(QLatin1Char(':'));
+        if (colon > 0) {
+            host = text.left(colon);
+            port = quint16(text.mid(colon + 1).toUInt());
+        }
+        if (host.isEmpty() || port == 0) {
+            QMessageBox::information(this, tr("Connect"), tr("Enter the controller's address as host:port."));
+            return;
+        }
+        s.setValue(QStringLiteral("conn/host"), text);
+        m_ctl->connectTcp(host, port);
+    }
+}
+
+void MainWindow::updateActions()
+{
+    using C = GrblController::Connection;
+    using J = GrblController::JobState;
+    const C conn = m_ctl->connection();
+    const bool ready = conn == C::Connected;
+    const J js = m_ctl->jobState();
+    const bool idleJob = js == J::Idle;
+    const bool machineIdle = m_ctl->status().state == QLatin1String("Idle");
+
+    m_connectButton->setText(conn == C::Disconnected ? tr("Connect") : tr("Disconnect"));
+    m_connType->setEnabled(conn == C::Disconnected);
+    m_connStack->setEnabled(conn == C::Disconnected);
+
+    m_openAct->setEnabled(idleJob);
+    m_reloadAct->setEnabled(idleJob && !m_file.path.isEmpty());
+    m_runAct->setEnabled(ready && idleJob && machineIdle && !m_file.job.isEmpty() && !m_loader.isRunning());
+    m_pauseAct->setEnabled(ready);
+    m_pauseAct->setText(js == J::Paused ? tr("Resume") : tr("Pause"));
+    m_pauseAct->setIcon(style()->standardIcon(js == J::Paused ? QStyle::SP_MediaPlay : QStyle::SP_MediaPause));
+    m_stopAct->setEnabled(ready && (js == J::Running || js == J::Paused));
+    m_homeAct->setEnabled(ready && idleJob);
+    m_unlockAct->setEnabled(ready && idleJob);
+    m_resetAct->setEnabled(ready);
+    m_console->setInputEnabled(ready && idleJob);
+
+    QString connText;
+    switch (conn) {
+    case C::Disconnected: connText = tr("Disconnected"); break;
+    case C::Connecting: connText = tr("Connecting to %1...").arg(m_ctl->connectionDescription()); break;
+    case C::Connected: {
+        const FirmwareInfo &fw = m_ctl->firmware();
+        connText = tr("%1 %2 on %3").arg(fw.platform, fw.version, m_ctl->connectionDescription());
+        break;
+    }
+    }
+    m_connLabel->setText(connText);
+    if (conn != C::Connected)
+        m_modalLabel->clear();
+}
+
+void MainWindow::updateAlarmBanner()
+{
+    const bool alarm = m_ctl->isReady() && m_ctl->isAlarm();
+    if (!alarm) {
+        m_lastAlarmCode = -1;
+        m_alarmBanner->setVisible(false);
+        return;
+    }
+    if (m_lastAlarmCode >= 0)
+        m_alarmText->setText(tr("ALARM %1: %2").arg(m_lastAlarmCode).arg(GrblStrings::alarm(m_lastAlarmCode)));
+    else
+        m_alarmText->setText(tr("ALARM - the machine is locked. Home the machine, or unlock it if you are sure the position is correct."));
+    m_alarmBanner->setVisible(true);
+}
+
+// ---------------------------------------------------------------------------
+// Files
+// ---------------------------------------------------------------------------
+
+void MainWindow::openFile(const QString &path)
+{
+    if (m_ctl->jobState() != GrblController::JobState::Idle)
+        return;
+    QSettings().setValue(QStringLiteral("file/lastDir"), QFileInfo(path).absolutePath());
+    m_view->setPlaceholderText(tr("Loading %1...").arg(QFileInfo(path).fileName()));
+    m_view->clearToolpath();
+    m_file = LoadedFile{};
+    updateActions();
+    statusBar()->showMessage(tr("Loading %1...").arg(path));
+
+    m_loader.setFuture(QtConcurrent::run([path]() {
+        LoadedFile lf;
+        lf.path = path;
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) {
+            lf.error = f.errorString();
+            return lf;
+        }
+        const QString text = QString::fromUtf8(f.readAll());
+        QStringList lines = text.split(QLatin1Char('\n'));
+        for (QString &l : lines) {
+            if (l.endsWith(QLatin1Char('\r')))
+                l.chop(1);
+        }
+        lf.job = prepareJob(lines, QFileInfo(path).fileName());
+        lf.toolpath = parseToolpath(lines);
+        return lf;
+    }));
+    updateActions();
+}
+
+void MainWindow::onFileParsed()
+{
+    LoadedFile lf = m_loader.result();
+    statusBar()->clearMessage();
+    m_view->setPlaceholderText(tr("Open a G-code file (Ctrl+O) or drop one here"));
+    if (!lf.error.isEmpty()) {
+        QMessageBox::warning(this, tr("Open G-code"), tr("Could not open %1:\n%2").arg(lf.path, lf.error));
+        updateActions();
+        return;
+    }
+    m_file = std::move(lf);
+    const QString name = QFileInfo(m_file.path).fileName();
+    m_view->setToolpath(m_file.toolpath, name);
+    setWindowTitle(tr("%1 - qt-cnc").arg(name));
+    m_progress->setMaximum(std::max(1, int(m_file.job.lines.size())));
+    m_progress->setValue(0);
+    m_jobLabel->setText(tr("%n line(s)", nullptr, int(m_file.job.lines.size())));
+    m_console->appendMessage(GrblController::MessageKind::Info,
+                             tr("Loaded %1: %2 lines to send, %3 mm cutting, %4 mm rapid")
+                                 .arg(name)
+                                 .arg(m_file.job.lines.size())
+                                 .arg(m_file.toolpath.feedLength, 0, 'f', 0)
+                                 .arg(m_file.toolpath.rapidLength, 0, 'f', 0));
+    for (const QString &w : std::as_const(m_file.toolpath.warnings))
+        m_console->appendMessage(GrblController::MessageKind::Warning, tr("Preview: %1").arg(w));
+    updateActions();
+}
+
+void MainWindow::dragEnterEvent(QDragEnterEvent *e)
+{
+    if (e->mimeData()->hasUrls() && m_ctl->jobState() == GrblController::JobState::Idle)
+        e->acceptProposedAction();
+}
+
+void MainWindow::dropEvent(QDropEvent *e)
+{
+    const QList<QUrl> urls = e->mimeData()->urls();
+    if (!urls.isEmpty() && urls.first().isLocalFile())
+        openFile(urls.first().toLocalFile());
+}
+
+// ---------------------------------------------------------------------------
+// Jobs
+// ---------------------------------------------------------------------------
+
+void MainWindow::runJob()
+{
+    if (m_file.job.isEmpty())
+        return;
+    if (m_ctl->startJob(m_file.job)) {
+        m_view->startTracking();
+        m_progress->setMaximum(std::max(1, int(m_file.job.lines.size())));
+        m_progress->setValue(0);
+        m_jobTimer->start();
+        updateJobStatus();
+    }
+}
+
+void MainWindow::updateJobStatus()
+{
+    using J = GrblController::JobState;
+    const J js = m_ctl->jobState();
+    if (js == J::Idle) {
+        m_jobTimer->stop();
+        return;
+    }
+    const int total = m_ctl->jobLinesTotal();
+    const int done = m_ctl->jobLinesAcked();
+    const qint64 elapsed = m_ctl->jobElapsedMs();
+    QString text = tr("%1  %2 / %3 lines").arg(formatDuration(elapsed)).arg(done).arg(total);
+    if (done > 50 && done < total) {
+        const qint64 remaining = qint64(double(elapsed) / done * (total - done));
+        text += tr("  ~%1 left").arg(formatDuration(remaining));
+    }
+    if (js == J::Paused)
+        text = tr("PAUSED  ") + text;
+    else if (js == J::Stopping)
+        text = tr("STOPPING  ") + text;
+    m_jobLabel->setText(text);
+}
+
+void MainWindow::onJobFinished(bool completed, const QString &reason, qint64 elapsedMs)
+{
+    m_jobTimer->stop();
+    m_view->finishTracking(completed);
+    updateActions();
+    if (completed) {
+        m_progress->setValue(m_progress->maximum());
+        m_jobLabel->setText(tr("Completed in %1").arg(formatDuration(elapsedMs)));
+        auto *box = new QMessageBox(QMessageBox::Information, tr("Job complete"),
+                                    tr("%1 finished in %2.").arg(QFileInfo(m_file.path).fileName(), formatDuration(elapsedMs)),
+                                    QMessageBox::Ok, this);
+        box->setAttribute(Qt::WA_DeleteOnClose);
+        box->open();
+    } else {
+        m_jobLabel->setText(tr("Job ended: %1").arg(reason));
+    }
+}
+
+void MainWindow::onCommandError(int code, const QString &desc, const QString &command, int jobLine)
+{
+    if (jobLine < 0 || m_ctl->jobState() != GrblController::JobState::Paused)
+        return;
+    QMessageBox box(QMessageBox::Warning, tr("Error during job"),
+                    tr("The controller rejected line %1:\n\n    %2\n\nerror:%3 - %4\n\n"
+                       "The job is paused (feed hold). Lines already buffered by the controller, including "
+                       "spindle or coolant commands, may still have been executed.\n\n"
+                       "Resume skips the rejected line and continues with the rest of the file - "
+                       "only do that if the line was harmless. Otherwise stop the job.")
+                        .arg(jobLine + 1).arg(command).arg(code).arg(desc),
+                    QMessageBox::NoButton, this);
+    QPushButton *resume = box.addButton(tr("Resume"), QMessageBox::AcceptRole);
+    QPushButton *stop = box.addButton(tr("Stop job"), QMessageBox::RejectRole);
+    box.setDefaultButton(stop);
+    box.exec();
+    if (m_ctl->jobState() != GrblController::JobState::Paused)
+        return; // something else happened meanwhile (e.g. alarm, disconnect)
+    if (box.clickedButton() == resume)
+        m_ctl->resumeJob();
+    else
+        m_ctl->stopJob();
+}
+
+// ---------------------------------------------------------------------------
+
+void MainWindow::showAbout()
+{
+    QMessageBox::about(this, tr("About qt-cnc"),
+                       tr("<h3>qt-cnc %1</h3>"
+                          "<p>A native Qt controller for Grbl 1.1 and grblHAL CNC machines.</p>"
+                          "<p>Based on <a href=\"https://github.com/OpenBuilds/OpenBuilds-CONTROL\">OpenBuilds CONTROL</a> "
+                          "and distributed under the same GNU GPL v3 / AGPL v3 terms.</p>"
+                          "<p>Built with Qt %2.</p>")
+                           .arg(QApplication::applicationVersion(), QString::fromLatin1(qVersion())));
+}
+
+void MainWindow::closeEvent(QCloseEvent *e)
+{
+    if (m_ctl->jobState() != GrblController::JobState::Idle) {
+        if (QMessageBox::warning(this, tr("Quit"), tr("A job is running. Quitting will stop it. Quit anyway?"),
+                                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) {
+            e->ignore();
+            return;
+        }
+        m_ctl->stopJob();
+    }
+    QSettings s;
+    s.setValue(QStringLiteral("window/geometry"), saveGeometry());
+    s.setValue(QStringLiteral("window/state"), saveState());
+    m_ctl->disconnectFromController();
+    e->accept();
+}
