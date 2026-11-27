@@ -19,6 +19,7 @@ public:
 
     void appendMessage(GrblController::MessageKind kind, const QString &text);
     void setInputEnabled(bool enabled);
+    void focusInput();
 
 signals:
     void commandEntered(const QString &command);

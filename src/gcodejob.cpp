@@ -54,3 +54,17 @@ QVector<int> fitJobToBuffer(GCodeJob &job, int rxBufferSize)
     }
     return tooLong;
 }
+
+QString gcodeNumber(double v, int decimals)
+{
+    QString s = QString::number(v, 'f', decimals);
+    if (s.contains(QLatin1Char('.'))) {
+        while (s.endsWith(QLatin1Char('0')))
+            s.chop(1);
+        if (s.endsWith(QLatin1Char('.')))
+            s.chop(1);
+    }
+    if (s == QLatin1String("-0"))
+        s = QStringLiteral("0");
+    return s;
+}

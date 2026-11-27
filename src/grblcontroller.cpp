@@ -106,7 +106,8 @@ void GrblController::dropPending()
     };
     if (m_detected && (hadInit(m_queue) || hadInit(m_inFlight) || m_settings.isEmpty() || m_firmware.rxBufferSize == 0))
         m_initPending = true;
-    m_queue.clear();
+    failQueries(m_inFlight);
+    clearQueue();
     m_inFlight.clear();
     m_inFlightBytes = 0;
     m_exclusiveInFlight = false;
@@ -298,6 +299,28 @@ void GrblController::disconnectFromController()
     }
 }
 
+void GrblController::clearQueue()
+{
+    failQueries(m_queue);
+    m_queue.clear();
+}
+
+void GrblController::failQueries(const QQueue<Pending> &lost)
+{
+    for (const Pending &p : lost) {
+        if (p.queryId == 0)
+            continue;
+        const QueryHandler h = m_queries.take(p.queryId);
+        if (!h.callback)
+            continue;
+        // Deferred: callers may be in the middle of updating the queues.
+        QTimer::singleShot(0, this, [h] {
+            if (h.context)
+                h.callback(false, -1, {});
+        });
+    }
+}
+
 void GrblController::resetSession()
 {
     m_rxBuffer.clear();
@@ -309,8 +332,10 @@ void GrblController::resetSession()
     m_initPending = false;
     m_welcomeSeen = false;
     m_announcePending = false;
-    m_queue.clear();
+    failQueries(m_inFlight);
+    clearQueue();
     m_inFlight.clear();
+    m_queryLines.clear();
     m_inFlightBytes = 0;
     m_exclusiveInFlight = false;
     m_awaitingReset = false;
@@ -352,7 +377,7 @@ void GrblController::onReadyRead()
         QByteArray clean;
         clean.reserve(raw.size());
         for (char c : raw) {
-            if (c >= 0x20 && c < 0x7f)
+            if ((c >= 0x20 && c < 0x7f) || c == '\t')
                 clean.append(c);
         }
         handleLine(QString::fromLatin1(clean).trimmed());
@@ -397,7 +422,7 @@ void GrblController::handleLine(const QString &line)
             if (p.silent && (p.text == "$I" || p.text == "$$"))
                 m_initPending = true;
         }
-        m_queue.clear();
+        clearQueue();
         m_jogCancelPending = false;
         emit alarm(code, desc);
         if (!m_inFlight.isEmpty())
@@ -408,6 +433,8 @@ void GrblController::handleLine(const QString &line)
         handleWelcome(line);
         return;
     }
+    if (!m_inFlight.isEmpty() && m_inFlight.head().queryId != 0)
+        m_queryLines.append(line);
     if (line.startsWith(QLatin1Char('$')) && line.contains(QLatin1Char('='))) {
         handleSetting(line);
         if (!frontSilent)
@@ -726,6 +753,27 @@ void GrblController::handleOk(bool isError, int errorCode)
     }
     const Pending p = m_inFlight.dequeue();
     m_inFlightBytes -= int(p.text.size()) + 1;
+
+    // Deliver a query's result once this reply has been fully processed.
+    struct Deferred
+    {
+        std::function<void()> fn;
+        ~Deferred()
+        {
+            if (fn)
+                fn();
+        }
+    } deliver;
+    if (p.queryId != 0) {
+        const QueryHandler h = m_queries.take(p.queryId);
+        const QStringList lines = std::exchange(m_queryLines, {});
+        if (h.callback) {
+            deliver.fn = [h, lines, isError, errorCode] {
+                if (h.context)
+                    h.callback(!isError, isError ? errorCode : 0, lines);
+            };
+        }
+    }
     m_stallClock.invalidate();
     if (m_jogCancelPending && p.text.startsWith("$J="))
         writeRaw(QByteArray(1, kJogCancel)); // the jog has now been accepted; cancel it
@@ -888,6 +936,23 @@ void GrblController::sendCommand(const QString &text)
     }
     if (refreshModals)
         m_queue.enqueue({QByteArrayLiteral("$G"), -1, true, true});
+    pump();
+}
+
+void GrblController::query(const QString &command, QObject *context, QueryCallback callback)
+{
+    const QString s = stripGCodeComments(command);
+    if (m_connection != Connection::Connected || s.isEmpty()) {
+        QTimer::singleShot(0, context ? context : this, [callback] { callback(false, -1, {}); });
+        return;
+    }
+    Pending p;
+    p.text = s.toLatin1();
+    p.exclusive = true;
+    p.silent = true;
+    p.queryId = m_nextQueryId++;
+    m_queries.insert(p.queryId, {QPointer<QObject>(context ? context : this), std::move(callback)});
+    m_queue.enqueue(p);
     pump();
 }
 
@@ -1163,7 +1228,8 @@ bool GrblController::startJob(const GCodeJob &job)
     m_jobClock.start();
     m_transitionClock.restart();
     setJobState(JobState::Running);
-    emit message(MessageKind::Info, tr("Job started: %1 (%n line(s))", nullptr, int(m_job.lines.size())).arg(m_job.fileName));
+    if (m_job.announce)
+        emit message(MessageKind::Info, tr("Job started: %1 (%n line(s))", nullptr, int(m_job.lines.size())).arg(m_job.fileName));
     emit jobProgress(0, int(m_job.lines.size()), -1);
     pump();
     return true;
@@ -1217,6 +1283,8 @@ void GrblController::finishJob(bool completed, QString reason)
 {
     if (m_jobState == JobState::Idle)
         return;
+    m_lastJobReachedEnd = completed;
+    m_lastJobErrors = m_jobErrors;
     if (completed && m_jobErrors > 0) {
         completed = false;
         reason = tr("Finished, but %n line(s) were rejected by the controller", nullptr, m_jobErrors);
@@ -1231,9 +1299,10 @@ void GrblController::finishJob(bool completed, QString reason)
     m_resumePending = false;
     m_jobClock.invalidate();
     setJobState(JobState::Idle);
-    if (completed)
-        emit message(MessageKind::Success, tr("Job completed in %1").arg(QTime::fromMSecsSinceStartOfDay(int(elapsed)).toString(QStringLiteral("HH:mm:ss"))));
-    else
+    if (completed) {
+        if (m_job.announce)
+            emit message(MessageKind::Success, tr("Job completed in %1").arg(QTime::fromMSecsSinceStartOfDay(int(elapsed)).toString(QStringLiteral("HH:mm:ss"))));
+    } else
         emit message(MessageKind::Warning, tr("Job ended: %1").arg(reason));
     emit jobFinished(completed, reason, elapsed);
     if (completed && m_connection == Connection::Connected) {

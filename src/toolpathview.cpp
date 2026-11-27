@@ -139,10 +139,12 @@ void ToolpathView::setToolPosition(const QVector3D &pos)
     update();
 }
 
-void ToolpathView::startTracking()
+void ToolpathView::startTracking(int fromSourceLine)
 {
     m_tracking = true;
     m_doneSegments = 0;
+    while (m_doneSegments < m_segLine.size() && m_segLine.at(m_doneSegments) < fromSourceLine)
+        ++m_doneSegments;
     m_ackedLine = -1;
     update();
 }

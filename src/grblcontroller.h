@@ -10,6 +10,8 @@
 #include <QQueue>
 #include <QTimer>
 
+#include <functional>
+
 class QIODevice;
 class QSerialPort;
 class QTcpSocket;
@@ -83,9 +85,18 @@ public:
     QString modalState() const { return m_modalState; }
     bool isAlarm() const { return m_status.state == QLatin1String("Alarm"); }
 
+    // Called with the reply lines of a query() (status reports and the final
+    // "ok"/"error" excluded). ok is false on "error:N" (errorCode N) or when
+    // the command was lost to a reset or disconnect (errorCode -1).
+    using QueryCallback = std::function<void(bool ok, int errorCode, const QStringList &lines)>;
+
     // --- Commands -----------------------------------------------------------
     // Queues one or more lines (separated by '\n'). Comments are stripped.
     void sendCommand(const QString &text);
+    // Sends one command with nothing else in flight and collects its reply
+    // lines; neither the command nor its replies are shown in the console.
+    // The callback is skipped if context is destroyed first.
+    void query(const QString &command, QObject *context, QueryCallback callback);
     void sendRealtime(char byte);
     void softReset();
     void unlock();
@@ -121,6 +132,10 @@ public:
     int jobLinesAcked() const { return m_jobAcked; }
     int jobSourceLineAcked() const;
     qint64 jobElapsedMs() const;
+    // About the last finished job: whether every line was sent and
+    // acknowledged (even if some were rejected), and how many were rejected.
+    bool lastJobReachedEnd() const { return m_lastJobReachedEnd; }
+    int lastJobErrors() const { return m_lastJobErrors; }
 
     // For tests: bytes currently in the controller's receive buffer.
     int bytesInFlight() const { return m_inFlightBytes; }
@@ -147,6 +162,12 @@ private:
         int jobIndex = -1; // index into m_job.lines, or -1
         bool exclusive = false;
         bool silent = false; // internal query: don't echo it or its replies
+        int queryId = 0;     // query(): collect the reply lines
+    };
+    struct QueryHandler
+    {
+        QPointer<QObject> context;
+        QueryCallback callback;
     };
 
     void attachDevice(QIODevice *dev);
@@ -171,6 +192,8 @@ private:
     void setJobState(JobState s);
     void queueOverrideBytes(int current, int target, char reset, char plus10, char minus10, char plus1, char minus1);
     void controllerWasReset();
+    void clearQueue();
+    void failQueries(const QQueue<Pending> &lost);
 
     QIODevice *m_device = nullptr;
     QSerialPort *m_serial = nullptr;
@@ -201,6 +224,9 @@ private:
     QTimer m_resetTimer;
     bool m_settingsDirty = false;
     QTimer m_statusTimer;
+    QHash<int, QueryHandler> m_queries;
+    QStringList m_queryLines;
+    int m_nextQueryId = 1;
 
     // Jobs
     GCodeJob m_job;
@@ -229,6 +255,8 @@ private:
     bool m_resumePending = false;   // cycle start waits for Hold:0
     QElapsedTimer m_stallClock;     // lost-reply watchdog
     int m_jobErrors = 0;
+    bool m_lastJobReachedEnd = false;
+    int m_lastJobErrors = 0;
     int m_feedOvTarget = 100;       // what the user last asked for
     int m_spindleOvTarget = 100;
     int m_overrideRetries = 0;

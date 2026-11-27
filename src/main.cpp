@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QCommandLineParser>
+#include <QDialog>
 #include <QIcon>
 #include <QSurfaceFormat>
 #include <QTimer>
@@ -40,6 +41,9 @@ int main(int argc, char *argv[])
     QCommandLineOption autorunOpt(QStringLiteral("autorun"), QStringLiteral("Run the file once connected."));
     autorunOpt.setFlags(QCommandLineOption::HiddenFromHelp);
     parser.addOption(autorunOpt);
+    QCommandLineOption dialogOpt(QStringLiteral("open-dialog"), QStringLiteral("Open a dialog once connected."), QStringLiteral("name"));
+    dialogOpt.setFlags(QCommandLineOption::HiddenFromHelp);
+    parser.addOption(dialogOpt);
     parser.addOption(shotOpt);
     parser.addOption(shotDelayOpt);
     parser.process(app);
@@ -52,10 +56,22 @@ int main(int argc, char *argv[])
         w.connectToController();
     if (parser.isSet(autorunOpt))
         w.runWhenReady();
+    if (parser.isSet(dialogOpt))
+        w.openDialogWhenReady(parser.value(dialogOpt));
     if (parser.isSet(shotOpt)) {
         const QString file = parser.value(shotOpt);
         QTimer::singleShot(parser.value(shotDelayOpt).toInt(), &w, [&w, file] {
             w.grab().save(file);
+            // Any other open windows (dialogs) go to file-1.png, file-2.png...
+            int n = 0;
+            const auto windows = QApplication::topLevelWidgets();
+            for (QWidget *t : windows) {
+                if (t != &w && t->isVisible() && t->isWindow() && qobject_cast<QDialog *>(t)) {
+                    QString f = file;
+                    f.insert(f.lastIndexOf(QLatin1Char('.')), QStringLiteral("-%1").arg(++n));
+                    t->grab().save(f);
+                }
+            }
             QApplication::quit();
         });
     }

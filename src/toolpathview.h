@@ -29,7 +29,8 @@ public:
     void setToolPosition(const QVector3D &pos);
     // Job progress display. Segments before the tool's current position are
     // drawn as done; the search is bounded by the last acknowledged line.
-    void startTracking();
+    // Segments from source lines before fromSourceLine start out as done.
+    void startTracking(int fromSourceLine = 0);
     void setAckedLine(int sourceLine);
     void finishTracking(bool completed);
     void setPlaceholderText(const QString &text);

@@ -5,6 +5,8 @@
 // Skipped when GRBLHAL_SIM is not set.
 
 #include "grblcontroller.h"
+#include "jobrunner.h"
+#include "settingsmodel.h"
 
 #include <QProcess>
 #include <QSignalSpy>
@@ -39,10 +41,17 @@ private slots:
     void errorOnLastLineNotCompleted();
     void disconnectStopsContinuousJog();
     void tooLongManualLineRejected();
+    void queryCollectsReplies();
+    void failedProbeStopsProgram();
+    void toolChangePausesAndRestores();
+    void startFromLine();
+    void toolChangeTravelsHighEnough();
+    void rejectedLineStillReachesToolChange();
 
 private:
     bool waitFor(const std::function<bool()> &cond, int timeoutMs = 10000);
     void connectSim();
+    bool idleAndSettled() const { return m_ctl->status().state == "Idle" && m_ctl->bytesInFlight() == 0; }
 
     QString m_sim;
     QTemporaryDir m_dir;
@@ -388,6 +397,193 @@ void TstSimulator::tooLongManualLineRejected()
     QVERIFY(m_log.last().contains("too long"));
     m_ctl->sendCommand("G0 X2");
     QVERIFY(waitFor([this] { return qFuzzyCompare(m_ctl->status().mpos[0], 2.0) && m_ctl->status().state == "Idle"; }));
+}
+
+
+void TstSimulator::queryCollectsReplies()
+{
+    connectSim();
+    const int sentBefore = int(m_log.filter(QRegularExpression("^0: ")).size());
+    QStringList es, gc, bad;
+    bool esOk = false, gcOk = false, badOk = true;
+    int badCode = 0;
+    m_ctl->query("$ES", this, [&](bool ok, int, const QStringList &l) { esOk = ok; es = l; });
+    m_ctl->query("$G", this, [&](bool ok, int, const QStringList &l) { gcOk = ok; gc = l; });
+    m_ctl->query("$999=1", this, [&](bool ok, int code, const QStringList &l) { badOk = ok; badCode = code; bad = l; });
+    QVERIFY(waitFor([&] { return !badOk || badCode != 0; }));
+    QVERIFY(esOk);
+    QVERIFY(gcOk);
+    const QVector<SettingDef> defs = SettingsModel::parseSettingDefs(es);
+    QVERIFY2(defs.size() > 50, qPrintable(QString::number(defs.size())));
+    QCOMPARE(gc.size(), 1);
+    QVERIFY(gc.first().startsWith("[GC:"));
+    QVERIFY(!badOk);
+    QVERIFY(badCode > 0);
+    // Queries are not echoed to the console.
+    QCOMPARE(int(m_log.filter(QRegularExpression("^0: ")).size()), sentBefore);
+
+    QStringList help;
+    m_ctl->query("$ESH", this, [&](bool, int, const QStringList &l) { help = l; });
+    QVERIFY(waitFor([&] { return !help.isEmpty(); }));
+    QVector<SettingDef> withHelp = defs;
+    SettingsModel::applySettingHelp(withHelp, help);
+    QVERIFY(!withHelp.first().description.isEmpty());
+}
+
+void TstSimulator::failedProbeStopsProgram()
+{
+    connectSim();
+    JobRunner runner(m_ctl);
+    bool done = false, completed = true;
+    QString reason;
+    connect(&runner, &JobRunner::programFinished, this, [&](const QString &, bool c, const QString &r) {
+        done = true;
+        completed = c;
+        reason = r;
+    });
+    QSignalSpy probe(m_ctl, &Ctl::probeResult);
+    // The simulator's probe never triggers, so G38.2 fails with an alarm and
+    // the offset after it must not be applied.
+    QVERIFY(runner.runProgram("Probe Z", {"G21", "G10 L20 P0 Z0", "G38.2 Z-3 F600", "G10 L20 P0 Z9", "G0 Z5"}));
+    QVERIFY(waitFor([&] { return done; }, 20000));
+    QVERIFY(!completed);
+    QVERIFY2(reason.contains("Alarm"), qPrintable(reason));
+    QVERIFY(m_ctl->isAlarm());
+    // grblHAL raises the alarm without a [PRB:...:0] report; if one comes it must say failure.
+    for (const auto &args : probe)
+        QCOMPARE(args.at(3).toBool(), false);
+    // Work Z was zeroed at the start position and then moved down 3mm by the
+    // probe: it must read about -3, not 9 - 3.
+    QVERIFY(waitFor([this] { return std::abs(m_ctl->status().wpos[2] + 3) < 0.05; }, 3000));
+}
+
+void TstSimulator::toolChangePausesAndRestores()
+{
+    connectSim();
+    JobRunner runner(m_ctl);
+    int tool = -1;
+    bool ready = false, finished = false, completed = false;
+    connect(&runner, &JobRunner::toolChangeRequired, this, [&](int t, int) { tool = t; });
+    connect(&runner, &JobRunner::toolChangeReady, this, [&] { ready = true; });
+    connect(&runner, &JobRunner::fileFinished, this, [&](bool c, const QString &, qint64) {
+        finished = true;
+        completed = c;
+    });
+
+    const QStringList file = {
+        "T1 M6 (first tool: no pause)", "G21 G90", "G0 Z5", "G0 X10 Y10", "M3 S1000", "G1 Z-1 F300",
+        "G0 Z5", "T2 M6", "G0 X20 Y20", "G1 Z-1", "G0 Z5", "M30"};
+    const int errorsBefore = int(m_log.filter("error:").size());
+    QVERIFY(runner.startFile(prepareJob(file, "tc.nc")));
+    QVERIFY(waitFor([&] { return ready; }, 20000));
+    QCOMPARE(tool, 2);
+    QVERIFY(runner.inToolChange());
+    QCOMPARE(m_ctl->jobState(), Ctl::JobState::Idle);
+    QVERIFY(std::abs(m_ctl->status().wpos[0] - 10) < 0.01);
+    // Classic Grbl would have rejected the first M6; it must have been stripped.
+    QVERIFY2(m_log.filter("error:").size() == errorsBefore, qPrintable(m_log.join('\n')));
+
+    QVERIFY(waitFor([this] { return m_ctl->modalState().contains("M5"); }));
+    // The operator moves the spindle away to change the tool, then re-zeroes Z
+    // 2mm lower (a longer tool).
+    m_ctl->sendCommand("$J=G91 G21 X30 Z10 F3000");
+    QVERIFY(waitFor([this] { return m_ctl->status().state == "Idle" && m_ctl->bytesInFlight() == 0
+                                    && std::abs(m_ctl->status().wpos[0] - 40) < 0.01; }));
+    const double zBefore = m_ctl->status().wpos[2];
+    m_ctl->setWorkPosition('Z', zBefore + 2);
+    QVERIFY(waitFor([&] { return std::abs(m_ctl->status().wpos[2] - (zBefore + 2)) < 0.01; }));
+
+    runner.continueAfterToolChange();
+    QVERIFY(!runner.inToolChange());
+    // The preamble returns to X10 Y10 and the saved work Z before cutting on.
+    QVERIFY(waitFor([&] { return finished; }, 30000));
+    QVERIFY2(completed, qPrintable(m_log.join('\n')));
+    QVERIFY(std::abs(m_ctl->status().wpos[0] - 20) < 0.01);
+    QVERIFY(std::abs(m_ctl->status().wpos[2] - 5) < 0.01);
+}
+
+void TstSimulator::startFromLine()
+{
+    connectSim();
+    JobRunner runner(m_ctl);
+    bool finished = false, completed = false;
+    connect(&runner, &JobRunner::fileFinished, this, [&](bool c, const QString &, qint64) {
+        finished = true;
+        completed = c;
+    });
+    const GCodeJob job = prepareJob({"G21 G90", "G0 Z5", "G0 X1 Y1", "M3 S2000", "G1 Z-1 F400", "G1 X6", "G1 Y6", "G0 Z5"}, "r.nc");
+    const ModalState st = scanModalState(job, 6); // resume at "G1 Y6"
+    const QStringList pre = resumeFromLinePreamble(st, st.maxZ, 0.5);
+    QVERIFY(runner.startFile(job, 6, pre));
+    QCOMPARE(runner.fileLinesTotal(), 2);
+    QVERIFY(waitFor([&] { return finished; }, 20000));
+    QVERIFY(completed);
+    QVERIFY(std::abs(m_ctl->status().wpos[0] - 6) < 0.01);
+    QVERIFY(std::abs(m_ctl->status().wpos[1] - 6) < 0.01);
+    QVERIFY(std::abs(m_ctl->status().wpos[2] - 5) < 0.01);
+}
+
+void TstSimulator::toolChangeTravelsHighEnough()
+{
+    connectSim();
+    JobRunner runner(m_ctl);
+    bool ready = false, finished = false, completed = false;
+    connect(&runner, &JobRunner::toolChangeReady, this, [&] { ready = true; });
+    connect(&runner, &JobRunner::fileFinished, this, [&](bool c, const QString &, qint64) {
+        finished = true;
+        completed = c;
+    });
+    QVERIFY(runner.startFile(prepareJob({"G21 G90", "G0 Z5", "G0 X10 Y10", "G1 Z-1 F600", "G0 Z5", "T2 M6", "G0 X12", "M30"}, "h.nc")));
+    QVERIFY(waitFor([&] { return ready; }, 20000));
+
+    // The operator moves away in X and fits a tool 20 mm longer, then sets Z
+    // zero for it (here: the same spindle height now reads 20 mm lower).
+    m_ctl->sendCommand("$J=G91 G21 X30 F3000");
+    QVERIFY(waitFor([this] { return idleAndSettled() && std::abs(m_ctl->status().wpos[0] - 40) < 0.01; }));
+    m_ctl->setWorkPosition('Z', m_ctl->status().wpos[2] - 20);
+    QVERIFY(waitFor([this] { return idleAndSettled() && std::abs(m_ctl->status().wpos[2] + 15) < 0.01; }));
+    const double wcoZ = m_ctl->status().mpos[2] - m_ctl->status().wpos[2];
+    const double needed = 5 + wcoZ; // the job's Z5 clearance, measured with the new tool
+
+    // While travelling back in X, the spindle must be at least that high.
+    double lowestInTransit = 1e9;
+    auto conn = connect(m_ctl, &Ctl::statusChanged, this, [&](const MachineStatus &st) {
+        if (st.wpos[0] > 10.5 && st.wpos[0] < 39.5)
+            lowestInTransit = std::min(lowestInTransit, st.mpos[2]);
+    });
+    runner.continueAfterToolChange();
+    QVERIFY(waitFor([&] { return finished; }, 30000));
+    disconnect(conn);
+    QVERIFY(completed);
+    QVERIFY2(lowestInTransit < 1e9, "no status seen while moving back");
+    QVERIFY2(lowestInTransit >= needed - 0.01, qPrintable(QString("travelled at %1, needed %2").arg(lowestInTransit).arg(needed)));
+}
+
+void TstSimulator::rejectedLineStillReachesToolChange()
+{
+    connectSim();
+    JobRunner runner(m_ctl);
+    bool ready = false, finished = false, completed = true;
+    QString reason;
+    connect(&runner, &JobRunner::toolChangeReady, this, [&] { ready = true; });
+    connect(&runner, &JobRunner::fileFinished, this, [&](bool c, const QString &r, qint64) {
+        finished = true;
+        completed = c;
+        reason = r;
+    });
+    // The operator chooses Resume when a line is rejected.
+    connect(m_ctl, &Ctl::commandError, this, [this](int, const QString &, const QString &, int line) {
+        if (line >= 0)
+            QTimer::singleShot(300, m_ctl, [this] { m_ctl->resumeJob(); });
+    });
+    QVERIFY(runner.startFile(prepareJob({"G21 G90", "G0 X1", "G5 X3", "G0 X2", "T2 M6", "G0 X4", "M30"}, "e.nc")));
+    QVERIFY2(waitFor([&] { return ready || finished; }, 20000), qPrintable(m_log.join('\n')));
+    QVERIFY2(ready && !finished, qPrintable(reason));
+    runner.continueAfterToolChange();
+    QVERIFY(waitFor([&] { return finished; }, 20000));
+    QVERIFY(!completed);
+    QVERIFY2(reason.contains("rejected"), qPrintable(reason));
+    QVERIFY(std::abs(m_ctl->status().wpos[0] - 4) < 0.01); // the second section did run
 }
 
 QTEST_GUILESS_MAIN(TstSimulator)

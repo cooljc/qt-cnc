@@ -3,7 +3,8 @@
 A native Qt 6 / C++ controller for Grbl 1.1 and grblHAL CNC machines, ported from
 [OpenBuilds CONTROL](https://github.com/OpenBuilds/OpenBuilds-CONTROL) (Node.js/Electron).
 
-This is **phase 1**: a desktop G-code sender covering the core of OpenBuilds CONTROL.
+Phases 1 and 2 are done: a desktop G-code sender covering the core of OpenBuilds CONTROL,
+plus its settings editor, macros, keyboard shortcuts, tool changes and wizards.
 
 ## Features
 
@@ -29,10 +30,40 @@ This is **phase 1**: a desktop G-code sender covering the core of OpenBuilds CON
   (generated from OpenBuilds' `grblStrings.js`).
 - **Alarm banner** with Unlock / Home / Reset.
 - Dockable, rearrangeable panels; layout and connection settings are remembered.
+- **Controller settings** (Tools menu): every `$` setting with a suitable editor
+  (checkboxes for flags and axis masks, lists for choices, validated numbers), grouped and
+  searchable, with descriptions. grblHAL describes its own settings (`$ES`, `$EG`, `$ESH`);
+  for classic Grbl the descriptions come from OpenBuilds. Only changed values are written,
+  one at a time, and read back. Backup/restore to a text file (OpenBuilds-compatible),
+  OpenBuilds machine profiles, `$RST` resets, and a steps/mm calibration helper
+  (calculated from the drive train or from a measured move).
+- **Macros**: buttons that run a few lines of G-code, with colours, tooltips and keyboard
+  shortcuts. A macro runs like a small job, so it stops on an error or alarm. Import and
+  export use OpenBuilds' JSON format (its JavaScript macros are kept but can't run).
+- **Keyboard shortcuts** (Tools > Keyboard Shortcuts), with OpenBuilds' defaults: arrow
+  keys/PgUp/PgDn jog, held for continuous jogging (two keys jog diagonally) or one step
+  per press; Space pauses/resumes, Esc stops, Home/End/Insert/Delete home, unlock, zero
+  and go to zero. Jog keys stop the machine when released or when the window loses focus,
+  and are ignored while typing.
+- **Tool changes**: the file is sent up to each `M6`; the spindle and coolant are switched
+  off and a prompt shows the tool (with its description from the CAM comments). Jog,
+  probe Z and re-zero as needed; Continue returns to where the job stopped via a safe
+  height, restarts the spindle and coolant, restores the feed and modal state and carries
+  on. An `M6` before the first move is assumed to be the tool already fitted. Alternatively
+  `M6` can be passed to a grblHAL controller or ignored (Machine > Tool Changes).
+- **Start from line** (File menu): restarts a stopped job part-way through, restoring the
+  modal state, spindle, coolant and feed the file had at that line, moving there via a
+  safe height. It suggests the line the last unfinished job reached.
+- **Probe** (Tools menu): OpenBuilds XYZ Probe Plus (including the automatic hole-centre
+  mode that doesn't need the bit diameter), Z touch plate and custom XYZ probes; XYZ corner,
+  X, Y or Z only, with work zero at any corner or the centre of the stock. The probe input
+  is tested before moving.
+- **Surfacing** (Tools menu): generates a flattening job like OpenBuilds' wizard (which
+  is loaded and previewed like a file).
+- **Job history** of the last 50 jobs.
 
-Not yet ported (phase 2/3): Grbl settings editor, macros, keyboard-shortcut jogging,
-tool change, probing/surfacing/calibration wizards, firmware flashing, Interface/USB
-drive support, remote web access.
+Not yet ported (phase 3): firmware flashing, Interface/USB drive support, remote web
+access; also OpenBuilds' servo/pen calibration and JavaScript macros.
 
 ## Building
 
@@ -80,22 +111,33 @@ The simulator tests cover detection, manual commands and work offsets, streaming
 400-line job without overflowing the buffer, errors during a job (including on the last
 line), pause/resume, stop without alarm (also straight after resuming), dwells, continuous
 and incremental jogging (including a quick tap), overrides, over-long commands,
-disconnecting mid-jog, and reconnecting to a moving machine without resetting it.
+disconnecting mid-jog, reconnecting to a moving machine without resetting it, querying
+settings descriptions, a failed probe stopping its program, pausing at a tool change and
+returning to the right place afterwards (with Z re-zeroed), and starting from a line.
+`tst_keyjog` drives keyboard jogging against the simulator (hold, release, diagonals,
+focus loss, typing). `tst_planner` covers modal-state scanning, M6 detection, resume
+preambles, settings descriptions, probe and surfacing G-code, and the macro format.
 
 To try the app without a machine, run `tools/sim.sh 2323`, then in qt-cnc choose
-**Network (Telnet)** and connect to `127.0.0.1:2323`.
+**Network (Telnet)** and connect to `127.0.0.1:2323`. `samples/toolchange.nc` has two
+tools for trying tool changes. (The simulator's probe input never triggers, so probing
+ends with a probe-fail alarm there.)
 
 ## Layout
 
 | Path | |
 |---|---|
-| `src/grblcontroller.*` | Connection, protocol, streaming, jobs, jog, overrides (no UI) |
+| `src/grblcontroller.*` | Connection, protocol, streaming, jobs, jog, overrides, queries (no UI) |
+| `src/jobrunner.*` | Runs files in sections around tool changes, and short programs (macros, probing) |
+| `src/jobplanner.*` | Modal state, M6 detection, tool-change and start-from-line preambles |
+| `src/settingsmodel.*`, `src/settingsdata.*` | Setting descriptions (`$ES`/`$ESH`, or OpenBuilds' table via `tools/gen_settingsdata.js`) |
+| `src/probeprograms.*`, `src/surfacing.*` | Probe and surfacing G-code |
 | `src/statusreport.*` | `<...>` status report parser |
 | `src/gcodejob.*` | Comment stripping, job lines → source line mapping |
 | `src/gcodeparser.*` | G-code → toolpath segments for the viewer |
 | `src/grblstrings.*` | Error/alarm texts (generated by `tools/gen_grblstrings.sh`) |
 | `src/toolpathview.*` | OpenGL toolpath view |
-| `src/mainwindow.*`, `src/*widget.*` | UI |
+| `src/mainwindow.*`, `src/*widget.*`, `src/*dialog*.*`, `src/macros.*`, `src/shortcuts.*` | UI |
 | `tests/` | Qt Test unit and simulator integration tests |
 | `packaging/` | Icon and Linux `.desktop` file |
 

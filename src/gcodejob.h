@@ -18,6 +18,7 @@ struct GCodeJob
     QString fileName;
     QVector<Line> lines;
     int sourceLineCount = 0;
+    bool announce = true; // controller logs "Job started/completed" (off for sections and macros)
 
     bool isEmpty() const { return lines.isEmpty(); }
 };
@@ -32,3 +33,6 @@ GCodeJob prepareJob(const QStringList &sourceLines, const QString &fileName = QS
 // controller's receive buffer even with spaces removed (they would stall
 // streaming). Lines that fit once spaces are removed are compacted in place.
 QVector<int> fitJobToBuffer(GCodeJob &job, int rxBufferSize);
+
+// A number for G-code: fixed point, trailing zeros trimmed ("10", "-2.5", "0.0254").
+QString gcodeNumber(double v, int decimals = 4);

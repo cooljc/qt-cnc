@@ -10,6 +10,8 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 
+#include <algorithm>
+
 namespace {
 const double kSteps[] = {0.1, 1, 10, 100};
 }
@@ -104,12 +106,17 @@ JogWidget::JogWidget(GrblController *ctl, QWidget *parent)
     connect(m_ctl, &GrblController::statusChanged, this, [this](const MachineStatus &s) {
         m_aAxis->setVisible(s.axisCount >= 4);
         updateEnabled();
+        if (m_cancelSent && s.state != QLatin1String("Jog") && m_ctl->bytesInFlight() == 0) {
+            m_cancelSent = false;
+            m_active = {};
+        }
+        reconcile();
     });
     updateRateLabel();
     updateEnabled();
 }
 
-QToolButton *JogWidget::makeJogButton(const QString &text, const QString &tip, std::array<int, 4> dir)
+QToolButton *JogWidget::makeJogButton(const QString &text, const QString &tip, Dirs dir)
 {
     auto *b = new QToolButton(this);
     b->setText(text);
@@ -147,26 +154,80 @@ double JogWidget::feedFor(const std::array<int, 4> &dir) const
     return std::max(1.0, std::round(feed * m_rate->value() / 100.0));
 }
 
-void JogWidget::pressed(const std::array<int, 4> &dir)
+bool JogWidget::isContinuous() const
+{
+    return m_continuous->isChecked();
+}
+
+void JogWidget::setContinuous(bool on)
+{
+    m_continuous->setChecked(on);
+}
+
+void JogWidget::changeStep(int delta)
+{
+    const int id = std::clamp((m_steps->checkedId() >= 0 ? m_steps->checkedId() : 2) + delta, 0, 3);
+    m_steps->button(id)->setChecked(true);
+    QSettings().setValue(QStringLiteral("jog/step"), id);
+}
+
+void JogWidget::changeRate(int deltaPct)
+{
+    m_rate->setValue(m_rate->value() + deltaPct);
+}
+
+bool JogWidget::jogAllowed() const
+{
+    return m_ctl->isReady() && m_ctl->jobState() == GrblController::JobState::Idle && !m_ctl->isAlarm();
+}
+
+void JogWidget::stepJog(const Dirs &dir)
+{
+    if (!jogAllowed())
+        return;
+    const double s = stepSize();
+    m_ctl->jog(dir[0] * s, dir[1] * s, dir[2] * s, dir[3] * s, feedFor(dir));
+}
+
+void JogWidget::setHeld(const Dirs &dir)
+{
+    m_desired = dir;
+    reconcile();
+}
+
+void JogWidget::reconcile()
+{
+    static const Dirs none{};
+    if (m_desired == m_active)
+        return;
+    if (m_active != none) {
+        // Stop the current jog first; a new one starts once it has stopped.
+        if (!m_cancelSent) {
+            m_cancelSent = true;
+            m_ctl->jogCancel();
+        }
+        return;
+    }
+    if (m_desired == none || !jogAllowed() || m_ctl->status().state != QLatin1String("Idle"))
+        return; // retried on the next status report
+    m_active = m_desired;
+    m_ctl->jogContinuous(m_desired, feedFor(m_desired));
+}
+
+void JogWidget::pressed(const Dirs &dir)
 {
     if (!m_ctl->isReady())
         return;
-    const double feed = feedFor(dir);
-    if (m_continuous->isChecked()) {
-        m_jogging = true;
-        m_ctl->jogContinuous(dir, feed);
-    } else {
-        const double s = stepSize();
-        m_ctl->jog(dir[0] * s, dir[1] * s, dir[2] * s, dir[3] * s, feed);
-    }
+    if (m_continuous->isChecked())
+        setHeld(dir);
+    else
+        stepJog(dir);
 }
 
 void JogWidget::released()
 {
-    if (m_jogging) {
-        m_jogging = false;
-        m_ctl->jogCancel();
-    }
+    if (m_desired != Dirs{} || m_active != Dirs{})
+        setHeld({});
 }
 
 void JogWidget::updateRateLabel()
@@ -184,6 +245,15 @@ void JogWidget::updateEnabled()
         if (b->isEnabled() != on)
             b->setEnabled(on);
     }
-    if (!on && m_jogging)
-        released();
+    if (!on && (m_desired != Dirs{} || m_active != Dirs{})) {
+        m_desired = {};
+        if (m_active != Dirs{} && !m_cancelSent && m_ctl->isReady()) {
+            m_cancelSent = true;
+            m_ctl->jogCancel();
+        }
+        if (!m_ctl->isReady()) {
+            m_active = {};
+            m_cancelSent = false;
+        }
+    }
 }

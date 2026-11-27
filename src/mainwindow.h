@@ -3,11 +3,19 @@
 #include "gcodejob.h"
 #include "gcodeparser.h"
 #include "grblcontroller.h"
+#include "jobrunner.h"
 
+#include <QDateTime>
 #include <QFutureWatcher>
 #include <QMainWindow>
+#include <QPointer>
 
+struct Macro;
 class ConsoleWidget;
+class MacroWidget;
+class ProbeDialog;
+class Shortcuts;
+class ToolChangeDialog;
 class DroWidget;
 class JogWidget;
 class OverrideWidget;
@@ -33,6 +41,8 @@ public:
     void connectToController();
     // Development aid: start the loaded job as soon as the machine is idle.
     void runWhenReady();
+    // Development aid: open a dialog ("settings", "probe", ...) once connected.
+    void openDialogWhenReady(const QString &name);
 
 protected:
     void closeEvent(QCloseEvent *e) override;
@@ -42,11 +52,14 @@ protected:
 private:
     struct LoadedFile
     {
-        QString path;
+        QString path; // empty for generated jobs
+        QString name;
         GCodeJob job;
         Toolpath toolpath;
+        QHash<int, QString> tools; // tool descriptions from CAM comments
         QString error;
     };
+    static LoadedFile parseFile(const QString &path, const QString &name, const QStringList &lines);
 
     void buildUi();
     void buildConnectionBar();
@@ -54,14 +67,29 @@ private:
     void toggleConnection();
     void updateActions();
     void onFileParsed();
+    void showLoaded(LoadedFile lf);
+    void loadGenerated(const QString &name, const QStringList &lines);
     void runJob();
-    void onJobFinished(bool completed, const QString &reason, qint64 elapsedMs);
+    void startFromLine();
+    bool beginFileRun(int startIndex, const QStringList &preamble);
+    void onFileFinished(bool completed, const QString &reason, qint64 elapsedMs);
+    void onToolChange(int tool, int sourceLine);
+    void runMacro(const Macro &macro);
+    void openProbe();
+    void openSurfacing();
+    void openSettings();
+    void openShortcuts();
+    void gotoWorkZeroSafe();
+    void buildToolChangeMenu(QMenu *menu);
+    void applyRunnerOptions();
     void onCommandError(int code, const QString &desc, const QString &command, int jobLine);
     void updateAlarmBanner();
     void updateJobStatus();
     void showAbout();
 
     GrblController *m_ctl;
+    JobRunner *m_runner;
+    Shortcuts *m_shortcuts;
 
     // Connection bar
     QComboBox *m_connType;
@@ -80,6 +108,12 @@ private:
     QAction *m_homeAct;
     QAction *m_unlockAct;
     QAction *m_resetAct;
+    QAction *m_startFromAct;
+    QAction *m_probeAct;
+    QAction *m_surfaceAct;
+    QAction *m_settingsAct;
+    QAction *m_toolPromptAct;
+    QList<QAction *> m_machineActions; // need a connected, idle machine
 
     // Widgets
     ToolpathView *m_view;
@@ -87,6 +121,9 @@ private:
     DroWidget *m_dro;
     JogWidget *m_jog;
     OverrideWidget *m_overrides;
+    MacroWidget *m_macros;
+    QPointer<ToolChangeDialog> m_toolDialog;
+    QPointer<ProbeDialog> m_probeDialog;
     QFrame *m_alarmBanner;
     QLabel *m_alarmText;
     int m_lastAlarmCode = -1;
@@ -100,5 +137,10 @@ private:
 
     // File
     LoadedFile m_file;
+    QDateTime m_jobStartedAt;
+    QString m_jobName;
+    int m_lastSourceLine = -1; // last line reported by the running job
+    int m_resumeHint = -1;     // where the last unfinished job got to
+    bool m_warnedInches = false;
     QFutureWatcher<LoadedFile> m_loader;
 };

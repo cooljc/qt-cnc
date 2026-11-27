@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(qt-cnc VERSION 0.1.0
+project(qt-cnc VERSION 0.2.0
     DESCRIPTION "Native Qt controller for Grbl and grblHAL CNC machines"
     LANGUAGES CXX)
 
@@ -18,7 +18,7 @@ if(QTCNC_BUILD_APP)
     list(APPEND QT_COMPONENTS Widgets OpenGL OpenGLWidgets Concurrent)
 endif()
 if(QTCNC_BUILD_TESTS)
-    list(APPEND QT_COMPONENTS Test)
+    list(APPEND QT_COMPONENTS Test Widgets)
 endif()
 find_package(Qt6 6.2 REQUIRED COMPONENTS ${QT_COMPONENTS})
 
@@ -37,6 +37,12 @@ add_library(cnccore STATIC
     src/gcodeparser.cpp src/gcodeparser.h
     src/gcodejob.cpp src/gcodejob.h
     src/grblcontroller.cpp src/grblcontroller.h
+    src/jobplanner.cpp src/jobplanner.h
+    src/jobrunner.cpp src/jobrunner.h
+    src/probeprograms.cpp src/probeprograms.h
+    src/surfacing.cpp src/surfacing.h
+    src/settingsmodel.cpp src/settingsmodel.h
+    src/settingsdata.cpp src/settingsdata.h
 )
 target_include_directories(cnccore PUBLIC src)
 target_link_libraries(cnccore PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::SerialPort)
@@ -51,6 +57,11 @@ if(QTCNC_BUILD_APP)
         src/jogwidget.cpp src/jogwidget.h
         src/overridewidget.cpp src/overridewidget.h
         src/consolewidget.cpp src/consolewidget.h
+        src/shortcuts.cpp src/shortcuts.h
+        src/macros.cpp src/macros.h
+        src/settingsdialog.cpp src/settingsdialog.h
+        src/probedialog.cpp src/probedialog.h
+        src/wizarddialogs.cpp src/wizarddialogs.h
         src/resources.qrc
     )
     target_link_libraries(qt-cnc PRIVATE cnccore
@@ -85,8 +96,18 @@ if(QTCNC_BUILD_TESTS)
     target_link_libraries(tst_parsers PRIVATE cnccore Qt6::Test)
     add_test(NAME parsers COMMAND tst_parsers)
 
+    # The planner tests also cover the macro format, which lives with the UI.
+    qt_add_executable(tst_planner tests/tst_planner.cpp src/macros.cpp src/macros.h src/shortcuts.cpp src/shortcuts.h
+        src/jogwidget.cpp src/jogwidget.h)
+    target_link_libraries(tst_planner PRIVATE cnccore Qt6::Test Qt6::Widgets)
+    add_test(NAME planner COMMAND tst_planner)
+
     # Integration test against the grblHAL simulator. Set GRBLHAL_SIM to the
     # grblHAL_sim binary to run it; it is skipped otherwise.
+    qt_add_executable(tst_keyjog tests/tst_keyjog.cpp src/shortcuts.cpp src/shortcuts.h src/jogwidget.cpp src/jogwidget.h)
+    target_link_libraries(tst_keyjog PRIVATE cnccore Qt6::Test Qt6::Widgets)
+    add_test(NAME keyjog COMMAND tst_keyjog)
+
     qt_add_executable(tst_simulator tests/tst_simulator.cpp)
     target_link_libraries(tst_simulator PRIVATE cnccore Qt6::Test)
     add_test(NAME simulator COMMAND tst_simulator)
