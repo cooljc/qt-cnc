@@ -20,7 +20,7 @@ endif()
 if(QTCNC_BUILD_TESTS)
     list(APPEND QT_COMPONENTS Test Widgets)
 endif()
-find_package(Qt6 6.2 REQUIRED COMPONENTS ${QT_COMPONENTS})
+find_package(Qt6 6.4 REQUIRED COMPONENTS ${QT_COMPONENTS})
 
 function(qtcnc_warnings target)
     if(MSVC)

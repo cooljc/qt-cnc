@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs what is needed to build, test and package qt-cnc on Debian or
-# Ubuntu (Qt 6.2 or later: Ubuntu 22.04+, Debian 12+). Run as root.
+# Ubuntu (Qt 6.4 or later: Ubuntu 24.04+, Debian 12+). Run as root.
 #
 #   sudo packaging/linux/install-build-deps.sh
 set -eu
