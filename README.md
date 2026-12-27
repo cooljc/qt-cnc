@@ -88,7 +88,8 @@ cmake --build build -j
 ./build/qt-cnc [file.nc]
 ```
 
-Ubuntu/Debian packages: `qt6-base-dev qt6-serialport-dev libgl-dev cmake g++`.
+On Debian/Ubuntu, `sudo packaging/linux/install-build-deps.sh` installs everything needed
+(the package names differ a little between releases).
 On Linux, serial ports need membership of the `dialout` group.
 
 Command line: `qt-cnc [--connect] [file]`. `--connect` connects with the last-used settings.
@@ -118,6 +119,28 @@ cross compiler and the target's Qt packages, which are the ones Raspberry Pi OS 
 then cross-compiles with `packaging/rpi/toolchain.cmake` and runs cpack. Copy the
 `.deb` to the Pi and install it with `sudo apt install ./qt-cnc_*.deb`, which pulls in
 the Qt libraries. Pi 1 and Zero (ARMv6) are not supported.
+
+### Automated builds (GitHub Actions)
+
+`.github/workflows/packages.yml` builds, tests and packages qt-cnc on every push (any branch)
+and every pull request:
+
+| Package | Built on |
+|---|---|
+| `qt-cnc_<version>_ubuntu24.04_amd64.deb`, `..._ubuntu22.04_amd64.deb` | Ubuntu 24.04, 22.04 |
+| `qt-cnc_<version>_debian13_amd64.deb`, `..._debian12_amd64.deb` | Debian 13 (trixie), 12 (bookworm) |
+| `qt-cnc_<version>_pios-trixie_arm64.deb`, `..._armhf.deb` | Raspberry Pi OS trixie, 64- and 32-bit |
+| `qt-cnc_<version>_pios-bookworm_arm64.deb`, `..._armhf.deb` | Raspberry Pi OS bookworm, 64- and 32-bit |
+
+The packages are attached to each run (Actions tab > the run > Artifacts). To publish a
+release, set `VERSION` in `CMakeLists.txt`, commit, then push a matching tag:
+
+```sh
+git tag v0.3.0 && git push origin v0.3.0
+```
+
+The workflow checks the tag matches `VERSION` and creates a GitHub release with all the
+packages attached.
 
 The icon source is `packaging/icons/qt-cnc.svg`; after editing it, run
 `tools/gen_icons.sh` (needs Inkscape) to re-render the PNGs.
