@@ -3,3 +3,4 @@
 *.user
 CMakeLists.txt.user*
 .qtcreator/
+EEPROM.DAT

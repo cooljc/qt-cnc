@@ -24,7 +24,8 @@ public:
     explicit ToolpathView(QWidget *parent = nullptr);
     ~ToolpathView() override;
 
-    void setToolpath(const Toolpath &tp, const QString &title);
+    // fit: frame the new toolpath (off when it is an edit of the one shown).
+    void setToolpath(const Toolpath &tp, const QString &title, bool fit = true);
     void clearToolpath();
     void setToolPosition(const QVector3D &pos);
     // Job progress display. Segments before the tool's current position are
@@ -34,6 +35,9 @@ public:
     void setAckedLine(int sourceLine);
     void finishTracking(bool completed);
     void setPlaceholderText(const QString &text);
+    // Draws the moves from source lines first..last (0-based) highlighted,
+    // e.g. the lines selected in the editor. -1 clears.
+    void setHighlightedLines(int first, int last);
 
 public slots:
     void viewPreset(ToolpathView::Preset p);
@@ -82,6 +86,8 @@ private:
     QVector<int> m_segLine;   // source line of each segment
     int m_doneSegments = 0;
     int m_ackedLine = -1;
+    int m_hlFirstSeg = 0;     // highlighted segments [first, end)
+    int m_hlEndSeg = 0;
     bool m_tracking = false;
 
     // Camera (Z up)

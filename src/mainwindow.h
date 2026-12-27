@@ -17,8 +17,10 @@ class ProbeDialog;
 class Shortcuts;
 class ToolChangeDialog;
 class DroWidget;
+class GCodeEditorPanel;
 class JogWidget;
 class OverrideWidget;
+class SpindleWidget;
 class ToolpathView;
 class QAction;
 class QComboBox;
@@ -57,6 +59,7 @@ private:
         GCodeJob job;
         Toolpath toolpath;
         QHash<int, QString> tools; // tool descriptions from CAM comments
+        QStringList source;        // the file's text, for the editor
         QString error;
     };
     static LoadedFile parseFile(const QString &path, const QString &name, const QStringList &lines);
@@ -67,7 +70,12 @@ private:
     void toggleConnection();
     void updateActions();
     void onFileParsed();
-    void showLoaded(LoadedFile lf);
+    // fromEditor: the editor's text was applied; keep the editor and the camera.
+    void showLoaded(LoadedFile lf, bool fromEditor = false);
+    void applyEditor();
+    bool applyEditorIfNeeded();
+    void newProgram();
+    void updateWindowTitle();
     void loadGenerated(const QString &name, const QStringList &lines);
     void runJob();
     void startFromLine();
@@ -121,7 +129,9 @@ private:
     DroWidget *m_dro;
     JogWidget *m_jog;
     OverrideWidget *m_overrides;
+    SpindleWidget *m_spindle;
     MacroWidget *m_macros;
+    GCodeEditorPanel *m_editor;
     QPointer<ToolChangeDialog> m_toolDialog;
     QPointer<ProbeDialog> m_probeDialog;
     QFrame *m_alarmBanner;

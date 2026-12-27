@@ -20,12 +20,24 @@ plus its settings editor, macros, keyboard shortcuts, tool changes and wizards.
 - **3D toolpath view** (OpenGL): cuts, rapids, arcs in G17/G18/G19 (IJK and R), inch/mm,
   absolute/relative. The completed part is tracked from the real tool position,
   not just what the controller has buffered.
+- **G-code editor** (dockable): line numbers, syntax highlighting (bad words underlined),
+  find/replace, go to line, undo. The 3D preview updates as you type (or with Ctrl+Enter
+  for files over 20,000 lines). Selected lines are highlighted in the 3D view. Run uses
+  the edited text, whether or not it has been saved; File > New/Save/Save As write it to disk,
+  and you are asked before unsaved edits would be lost. During a job the editor is
+  read-only and follows the line the job has reached. Right-click > Run From Line starts
+  the job part-way through.
 - **Position (DRO)**: work and machine coordinates, zero/go-to-zero per axis,
   double-click to set a position, machine state, feed/spindle, pins and accessories.
 - **Jog**: XY pad with diagonals, Z, A (shown when the machine has a 4th axis), step sizes
   0.1–100 mm, speed as a percentage of `$110`–`$113`, and continuous press-and-hold jogging
   that stays inside soft limits.
 - **Overrides**: feed and spindle 10–200 %, rapid 25/50/100 %.
+- **Spindle & coolant**: CW/CCW/Stop at a set speed (limited to `$30`), change the speed
+  of a running spindle, flood and mist, with the actual speed and state shown. While a
+  job is held, Stop uses Grbl's spindle-stop override (the spindle restarts when the job
+  resumes); while a job runs, flood and mist use the real-time coolant toggles. At a tool
+  change only Stop and coolant are available. Laser mode (`$32=1`) is noted.
 - **Console** with command history, colour-coded output and full Grbl error/alarm texts
   (generated from OpenBuilds' `grblStrings.js`).
 - **Alarm banner** with Unlock / Home / Reset.
@@ -129,7 +141,7 @@ disconnecting mid-jog, reconnecting to a moving machine without resetting it, qu
 settings descriptions, a failed probe stopping its program, pausing at a tool change and
 returning to the right place afterwards (with Z re-zeroed), and starting from a line.
 `tst_keyjog` drives keyboard jogging against the simulator (hold, release, diagonals,
-focus loss, typing). `tst_planner` covers modal-state scanning, M6 detection, resume
+focus loss, typing), and `tst_spindle` the spindle and coolant panel. `tst_editor` covers the G-code editor. `tst_planner` covers modal-state scanning, M6 detection, resume
 preambles, settings descriptions, probe and surfacing G-code, and the macro format.
 
 To try the app without a machine, run `tools/sim.sh 2323`, then in qt-cnc choose

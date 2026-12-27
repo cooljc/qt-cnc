@@ -56,6 +56,8 @@ if(QTCNC_BUILD_APP)
         src/drowidget.cpp src/drowidget.h
         src/jogwidget.cpp src/jogwidget.h
         src/overridewidget.cpp src/overridewidget.h
+        src/spindlewidget.cpp src/spindlewidget.h
+        src/gcodeeditor.cpp src/gcodeeditor.h
         src/consolewidget.cpp src/consolewidget.h
         src/shortcuts.cpp src/shortcuts.h
         src/macros.cpp src/macros.h
@@ -107,6 +109,14 @@ if(QTCNC_BUILD_TESTS)
     qt_add_executable(tst_keyjog tests/tst_keyjog.cpp src/shortcuts.cpp src/shortcuts.h src/jogwidget.cpp src/jogwidget.h)
     target_link_libraries(tst_keyjog PRIVATE cnccore Qt6::Test Qt6::Widgets)
     add_test(NAME keyjog COMMAND tst_keyjog)
+
+    qt_add_executable(tst_spindle tests/tst_spindle.cpp src/spindlewidget.cpp src/spindlewidget.h)
+    target_link_libraries(tst_spindle PRIVATE cnccore Qt6::Test Qt6::Widgets)
+    add_test(NAME spindle COMMAND tst_spindle)
+    qt_add_executable(tst_editor tests/tst_editor.cpp src/gcodeeditor.cpp src/gcodeeditor.h)
+    target_link_libraries(tst_editor PRIVATE cnccore Qt6::Test Qt6::Widgets)
+    add_test(NAME editor COMMAND tst_editor)
+    set_tests_properties(keyjog spindle editor PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
     qt_add_executable(tst_simulator tests/tst_simulator.cpp)
     target_link_libraries(tst_simulator PRIVATE cnccore Qt6::Test)
