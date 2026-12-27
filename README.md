@@ -6,6 +6,8 @@ A native Qt 6 / C++ controller for Grbl 1.1 and grblHAL CNC machines, ported fro
 Phases 1 and 2 are done: a desktop G-code sender covering the core of OpenBuilds CONTROL,
 plus its settings editor, macros, keyboard shortcuts, tool changes and wizards.
 
+![qt-cnc running a job on the grblHAL simulator: G-code editor following the running line, 3D toolpath with the finished part in green, position readout, jog, overrides and spindle controls](docs/screenshot.png)
+
 ## Features
 
 - **Connection** over USB/serial or network (raw TCP/"telnet", e.g. grblHAL Ethernet/WiFi boards).
