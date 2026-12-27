@@ -79,7 +79,7 @@ access; also OpenBuilds' servo/pen calibration and JavaScript macros.
 
 ## Building
 
-Requires Qt ≥ 6.2 (Core, Gui, Widgets, Network, SerialPort, OpenGL, OpenGLWidgets,
+Requires Qt ≥ 6.4 (Core, Gui, Widgets, Network, SerialPort, OpenGL, OpenGLWidgets,
 Concurrent, Test) and CMake ≥ 3.21.
 
 ```sh
@@ -127,7 +127,7 @@ and every pull request:
 
 | Package | Built on |
 |---|---|
-| `qt-cnc_<version>_ubuntu24.04_amd64.deb`, `..._ubuntu22.04_amd64.deb` | Ubuntu 24.04, 22.04 |
+| `qt-cnc_<version>_ubuntu24.04_amd64.deb` | Ubuntu 24.04 |
 | `qt-cnc_<version>_debian13_amd64.deb`, `..._debian12_amd64.deb` | Debian 13 (trixie), 12 (bookworm) |
 | `qt-cnc_<version>_pios-trixie_arm64.deb`, `..._armhf.deb` | Raspberry Pi OS trixie, 64- and 32-bit |
 | `qt-cnc_<version>_pios-bookworm_arm64.deb`, `..._armhf.deb` | Raspberry Pi OS bookworm, 64- and 32-bit |

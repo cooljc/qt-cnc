@@ -3,6 +3,7 @@
 
 #include "gcodeeditor.h"
 
+#include <QAction>
 #include <QApplication>
 #include <QLineEdit>
 #include <QSettings>
