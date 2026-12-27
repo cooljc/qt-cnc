@@ -4,6 +4,7 @@
 #include <QMouseEvent>
 #include <QWheelEvent>
 #include <QtMath>
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -101,7 +102,7 @@ ToolpathView::~ToolpathView()
     doneCurrent();
 }
 
-void ToolpathView::setToolpath(const Toolpath &tp, const QString &title)
+void ToolpathView::setToolpath(const Toolpath &tp, const QString &title, bool fit)
 {
     m_toolpath = tp;
     m_title = title;
@@ -116,12 +117,31 @@ void ToolpathView::setToolpath(const Toolpath &tp, const QString &title)
         v[i * 10 + 9] = float(i);
     }
     m_doneSegments = 0;
+    m_hlFirstSeg = m_hlEndSeg = 0;
     m_tracking = false;
     m_pathDirty = true;
     m_gridDirty = true;
     m_gridStep = niceStepFor(tp);
     updateOverlay();
-    fitToView();
+    if (fit)
+        fitToView();
+    else
+        update();
+}
+
+void ToolpathView::setHighlightedLines(int first, int last)
+{
+    int a = 0, b = 0;
+    if (first >= 0 && last >= first) {
+        // Segments are in source-line order.
+        a = int(std::lower_bound(m_segLine.cbegin(), m_segLine.cend(), first) - m_segLine.cbegin());
+        b = int(std::upper_bound(m_segLine.cbegin(), m_segLine.cend(), last) - m_segLine.cbegin());
+    }
+    if (a == m_hlFirstSeg && b == m_hlEndSeg)
+        return;
+    m_hlFirstSeg = a;
+    m_hlEndSeg = b;
+    update();
 }
 
 void ToolpathView::clearToolpath()
@@ -394,6 +414,15 @@ void ToolpathView::paintGL()
         m_program.setAttributeBuffer(1, GL_FLOAT, 3 * sizeof(float), 2, 5 * sizeof(float));
         glDrawArrays(GL_LINES, 0, m_pathVertexCount);
         m_program.disableAttributeArray(1);
+        if (m_hlEndSeg > m_hlFirstSeg && m_hlEndSeg * 2 <= m_pathVertexCount) {
+            // Highlighted lines on top of everything, so they show through.
+            glDepthFunc(GL_ALWAYS);
+            glLineWidth(3.0f);
+            m_program.setUniformValue("u_flat", 1.0f);
+            m_program.setUniformValue("u_color", QColor(255, 255, 255));
+            glDrawArrays(GL_LINES, m_hlFirstSeg * 2, (m_hlEndSeg - m_hlFirstSeg) * 2);
+            glDepthFunc(GL_LEQUAL);
+        }
         m_pathVbo.release();
         glLineWidth(1.0f);
     }

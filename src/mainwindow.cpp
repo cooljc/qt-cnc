@@ -2,11 +2,13 @@
 
 #include "consolewidget.h"
 #include "drowidget.h"
+#include "gcodeeditor.h"
 #include "grblstrings.h"
 #include "jobplanner.h"
 #include "jogwidget.h"
 #include "macros.h"
 #include "overridewidget.h"
+#include "spindlewidget.h"
 #include "probedialog.h"
 #include "settingsdialog.h"
 #include "shortcuts.h"
@@ -83,6 +85,7 @@ MainWindow::MainWindow(QWidget *parent)
         m_progress->setMaximum(std::max(1, total));
         m_progress->setValue(done);
         m_view->setAckedLine(srcLine);
+        m_editor->setRunningLine(srcLine);
         if (srcLine >= 0)
             m_lastSourceLine = srcLine;
     });
@@ -243,9 +246,14 @@ void MainWindow::buildUi()
     m_shortcuts->bindAction(QStringLiteral("machine.gotoZero"), gotoZero);
 
     // Menus
+    m_editor = new GCodeEditorPanel(this);
     QMenu *file = menuBar()->addMenu(tr("&File"));
+    file->addAction(m_editor->newAction());
     file->addAction(m_openAct);
     file->addAction(m_reloadAct);
+    file->addAction(m_editor->saveAction());
+    file->addAction(m_editor->saveAsAction());
+    file->addSeparator();
     file->addAction(m_startFromAct);
     file->addSeparator();
     QAction *quit = file->addAction(tr("&Quit"), this, &QWidget::close);
@@ -365,6 +373,7 @@ void MainWindow::buildUi()
     m_dro = new DroWidget(m_ctl, this);
     m_jog = new JogWidget(m_ctl, this);
     m_overrides = new OverrideWidget(m_ctl, this);
+    m_spindle = new SpindleWidget(m_ctl, this);
     m_console = new ConsoleWidget(this);
     connect(m_console, &ConsoleWidget::commandEntered, m_ctl, &GrblController::sendCommand);
     m_macros = new MacroWidget(m_shortcuts, this, this);
@@ -374,13 +383,42 @@ void MainWindow::buildUi()
     QDockWidget *droDock = addDock(m_dro, tr("Position"), QStringLiteral("droDock"), Qt::RightDockWidgetArea);
     QDockWidget *jogDock = addDock(m_jog, tr("Jog"), QStringLiteral("jogDock"), Qt::RightDockWidgetArea);
     QDockWidget *ovDock = addDock(m_overrides, tr("Overrides"), QStringLiteral("overrideDock"), Qt::RightDockWidgetArea);
+    QDockWidget *spindleDock = addDock(m_spindle, tr("Spindle && Coolant"), QStringLiteral("spindleDock"), Qt::RightDockWidgetArea);
+    QDockWidget *editorDock = addDock(m_editor, tr("G-code Editor"), QStringLiteral("editorDock"), Qt::LeftDockWidgetArea);
     QDockWidget *conDock = addDock(m_console, tr("Console"), QStringLiteral("consoleDock"), Qt::BottomDockWidgetArea);
     QDockWidget *macroDock = addDock(m_macros, tr("Macros"), QStringLiteral("macroDock"), Qt::BottomDockWidgetArea);
     splitDockWidget(droDock, jogDock, Qt::Vertical);
     splitDockWidget(jogDock, ovDock, Qt::Vertical);
+    splitDockWidget(ovDock, spindleDock, Qt::Vertical);
     splitDockWidget(conDock, macroDock, Qt::Horizontal);
     resizeDocks({droDock}, {380}, Qt::Horizontal);
     resizeDocks({conDock}, {200}, Qt::Vertical);
+    resizeDocks({editorDock}, {420}, Qt::Horizontal);
+    setCorner(Qt::BottomLeftCorner, Qt::LeftDockWidgetArea);
+
+    connect(m_editor, &GCodeEditorPanel::applyRequested, this, &MainWindow::applyEditor);
+    connect(m_editor, &GCodeEditorPanel::newRequested, this, &MainWindow::newProgram);
+    connect(m_editor, &GCodeEditorPanel::modificationChanged, this, &MainWindow::updateWindowTitle);
+    connect(m_editor, &GCodeEditorPanel::saved, this, [this](const QString &path) {
+        m_file.path = path;
+        m_file.name = QFileInfo(path).fileName();
+        m_file.job.fileName = m_file.name;
+        updateWindowTitle();
+        updateActions();
+        statusBar()->showMessage(tr("Saved %1").arg(path), 4000);
+    });
+    connect(m_editor, &GCodeEditorPanel::selectedLinesChanged, this, [this](int first, int last) {
+        if (!m_runner->fileRunActive())
+            m_view->setHighlightedLines(first, last);
+    });
+    connect(m_editor, &GCodeEditorPanel::runFromLineRequested, this, [this](int line) {
+        if (!applyEditorIfNeeded() || !m_startFromAct->isEnabled()) {
+            statusBar()->showMessage(tr("Connect, and wait for the machine to be idle, to run the program."), 5000);
+            return;
+        }
+        m_resumeHint = line;
+        startFromLine();
+    });
     setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
 
     // Status bar
@@ -597,6 +635,7 @@ void MainWindow::updateActions()
     const bool canStart = ready && idleJob && !fileRun && !program && machineIdle && !m_file.job.isEmpty() && !m_loader.isRunning();
     m_openAct->setEnabled(idleJob && !fileRun);
     m_reloadAct->setEnabled(idleJob && !fileRun && !m_file.path.isEmpty());
+    m_editor->setEditable(!fileRun && !m_loader.isRunning());
     m_runAct->setEnabled(canStart);
     m_startFromAct->setEnabled(canStart);
     m_pauseAct->setEnabled(ready && !toolChange);
@@ -613,7 +652,15 @@ void MainWindow::updateActions()
     m_toolPromptAct->setEnabled(toolChange);
     for (QAction *a : std::as_const(m_machineActions))
         a->setEnabled(manual && !program);
-    m_macros->setRunEnabled(manual && !program && machineIdle && (!toolChange || m_runner->canContinueToolChange()));
+    const bool idleControl = manual && !program && machineIdle && (!toolChange || m_runner->canContinueToolChange());
+    m_macros->setRunEnabled(idleControl);
+    using SM = SpindleWidget::Mode;
+    m_spindle->setMode(!ready                         ? SM::Disabled
+                       : toolChange                   ? (machineIdle && !program ? SM::ToolChange : SM::Disabled)
+                       : idleControl                  ? SM::Manual
+                       : js == J::Paused              ? SM::JobHeld
+                       : js == J::Running && !program ? SM::JobRunning
+                                                      : SM::Disabled);
 
     QString connText;
     switch (conn) {
@@ -657,12 +704,16 @@ MainWindow::LoadedFile MainWindow::parseFile(const QString &path, const QString 
     lf.job = prepareJob(lines, name);
     lf.toolpath = parseToolpath(lines);
     lf.tools = toolDescriptions(lines);
+    lf.source = lines;
     return lf;
 }
 
 void MainWindow::openFile(const QString &path)
 {
     if (m_ctl->jobState() != GrblController::JobState::Idle || m_runner->fileRunActive())
+        return;
+    if (!m_editor->maybeSave(path == m_file.path ? tr("Save them before reloading the file? Discard reloads it as it was.")
+                                                 : tr("Save the changes before opening %1?").arg(QFileInfo(path).fileName())))
         return;
     QSettings().setValue(QStringLiteral("file/lastDir"), QFileInfo(path).absolutePath());
     m_view->setPlaceholderText(tr("Loading %1...").arg(QFileInfo(path).fileName()));
@@ -693,6 +744,8 @@ void MainWindow::loadGenerated(const QString &name, const QStringList &lines)
 {
     if (m_ctl->jobState() != GrblController::JobState::Idle || m_runner->fileRunActive() || m_loader.isRunning())
         return;
+    if (!m_editor->maybeSave(tr("Save the changes before replacing the program?")))
+        return;
     showLoaded(parseFile(QString(), name, lines));
 }
 
@@ -701,8 +754,22 @@ void MainWindow::onFileParsed()
     showLoaded(m_loader.result());
 }
 
-void MainWindow::showLoaded(LoadedFile lf)
+void MainWindow::showLoaded(LoadedFile lf, bool fromEditor)
 {
+    if (fromEditor) {
+        m_file = std::move(lf);
+        m_resumeHint = -1;
+        m_view->setToolpath(m_file.toolpath, m_file.name, false);
+        const auto [first, last] = m_editor->selectedLines();
+        m_view->setHighlightedLines(first, last);
+        m_progress->setMaximum(std::max(1, int(m_file.job.lines.size())));
+        m_progress->setValue(0);
+        m_jobLabel->setText(tr("%n line(s)", nullptr, int(m_file.job.lines.size())));
+        m_editor->markApplied();
+        m_editor->setPreviewWarnings(m_file.toolpath.warnings);
+        updateActions();
+        return;
+    }
     statusBar()->clearMessage();
     m_view->setPlaceholderText(tr("Open a G-code file (Ctrl+O) or drop one here"));
     if (!lf.error.isEmpty()) {
@@ -714,7 +781,9 @@ void MainWindow::showLoaded(LoadedFile lf)
     m_resumeHint = -1;
     const QString name = m_file.name;
     m_view->setToolpath(m_file.toolpath, name);
-    setWindowTitle(tr("%1 - qt-cnc").arg(name));
+    m_editor->setContent(name, m_file.path, m_file.source);
+    m_editor->setPreviewWarnings(m_file.toolpath.warnings);
+    updateWindowTitle();
     m_progress->setMaximum(std::max(1, int(m_file.job.lines.size())));
     m_progress->setValue(0);
     m_jobLabel->setText(tr("%n line(s)", nullptr, int(m_file.job.lines.size())));
@@ -735,6 +804,44 @@ void MainWindow::showLoaded(LoadedFile lf)
     for (const QString &w : std::as_const(m_file.toolpath.warnings))
         m_console->appendMessage(GrblController::MessageKind::Warning, tr("Preview: %1").arg(w));
     updateActions();
+}
+
+void MainWindow::applyEditor()
+{
+    if (m_runner->fileRunActive() || m_loader.isRunning() || !m_editor->isEditable())
+        return;
+    const QString name = m_editor->name().isEmpty() ? tr("Untitled") : m_editor->name();
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    LoadedFile lf = parseFile(m_editor->path(), name, m_editor->lines());
+    QApplication::restoreOverrideCursor();
+    showLoaded(std::move(lf), true);
+}
+
+bool MainWindow::applyEditorIfNeeded()
+{
+    if (m_editor->hasUnappliedChanges())
+        applyEditor();
+    return !m_editor->hasUnappliedChanges();
+}
+
+void MainWindow::newProgram()
+{
+    if (m_runner->fileRunActive() || m_loader.isRunning())
+        return;
+    if (!m_editor->maybeSave(tr("Save the changes before starting a new program?")))
+        return;
+    showLoaded(parseFile(QString(), tr("Untitled"), {QString()}));
+    m_editor->setFocus();
+}
+
+void MainWindow::updateWindowTitle()
+{
+    if (m_file.name.isEmpty() && m_editor->name().isEmpty()) {
+        setWindowTitle(tr("qt-cnc"));
+        return;
+    }
+    const QString name = m_editor->name().isEmpty() ? m_file.name : m_editor->name();
+    setWindowTitle(tr("%1%2 - qt-cnc").arg(name, m_editor->isModified() ? QStringLiteral("*") : QString()));
 }
 
 void MainWindow::dragEnterEvent(QDragEnterEvent *e)
@@ -810,7 +917,7 @@ void MainWindow::buildToolChangeMenu(QMenu *menu)
 
 void MainWindow::runJob()
 {
-    if (m_file.job.isEmpty())
+    if (!applyEditorIfNeeded() || m_file.job.isEmpty())
         return;
     beginFileRun(0, {});
 }
@@ -819,6 +926,7 @@ bool MainWindow::beginFileRun(int startIndex, const QStringList &preamble)
 {
     applyRunnerOptions();
     const int startSource = startIndex > 0 && startIndex < m_file.job.lines.size() ? m_file.job.lines.at(startIndex).sourceLine : 0;
+    m_view->setHighlightedLines(-1, -1);
     m_view->startTracking(startSource);
     if (!m_runner->startFile(m_file.job, startIndex, preamble)) {
         m_view->finishTracking(false);
@@ -841,8 +949,10 @@ bool MainWindow::beginFileRun(int startIndex, const QStringList &preamble)
 
 void MainWindow::startFromLine()
 {
-    if (m_file.job.isEmpty())
+    const int hint = m_resumeHint;
+    if (!applyEditorIfNeeded() || m_file.job.isEmpty())
         return;
+    m_resumeHint = hint;
     StartFromLineDialog dlg(m_file.job, std::max(0, m_resumeHint), this);
     if (dlg.exec() != QDialog::Accepted)
         return;
@@ -901,6 +1011,7 @@ void MainWindow::onFileFinished(bool completed, const QString &reason, qint64 el
     if (m_toolDialog)
         m_toolDialog->close();
     m_view->finishTracking(completed);
+    m_editor->setRunningLine(-1);
     updateActions();
     JobHistory::record({m_jobName, m_jobStartedAt, QDateTime::currentDateTime(), completed, completed ? tr("Completed") : reason, elapsedMs});
     m_resumeHint = completed ? -1 : m_lastSourceLine;
@@ -1014,6 +1125,10 @@ void MainWindow::showAbout()
 
 void MainWindow::closeEvent(QCloseEvent *e)
 {
+    if (!m_editor->maybeSave(tr("Save the changes before quitting?"))) {
+        e->ignore();
+        return;
+    }
     if (m_ctl->jobState() != GrblController::JobState::Idle || m_runner->fileRunActive()) {
         if (QMessageBox::warning(this, tr("Quit"), tr("A job is running. Quitting will stop it. Quit anyway?"),
                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) {
